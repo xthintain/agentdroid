@@ -86,7 +86,8 @@ and license file is included.
 - Upstream: <https://github.com/mkj/dropbear>.
 - License: MIT for Dropbear; LibTomMath and LibTomCrypt are public domain.
   Copyright (c) 2002-2020 Matt Johnston; portions copyright (c) 2004 Mihnea
-  Stoenescu. Full notice:
+  Stoenescu. The full Dropbear notice also covers its OpenSSH-derived files,
+  PuTTY-derived `keyimport.c` and TweetNaCl; see
   [LICENSES/Dropbear-LICENSE.txt](LICENSES/Dropbear-LICENSE.txt) and
   [LICENSES/MIT.txt](LICENSES/MIT.txt).
 - Modifications: built for Android and renamed to `libdropbear.so`; no other
