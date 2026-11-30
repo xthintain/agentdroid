@@ -94,16 +94,15 @@ gradle :app:testDebugUnitTest
 
 Release APK 使用 **Android debug keystore** 签名（`app/build.gradle.kts` 中 `signingConfig = signingConfigs.getByName("debug")`），仅适合侧载与测试，不适合商店发布或需要可信升级链的场景。正式分发前请替换为自有 release key。
 
-## 许可与第三方组件
+## 许可证
 
-本仓库当前**未声明项目许可证**（无 `LICENSE` 文件），默认保留所有权利。若计划公开分发，请先确定许可证。
+本项目**原创代码与文档**采用 [PolyForm Noncommercial License 1.0.0](LICENSE)（SPDX: `PolyForm-Noncommercial-1.0.0`）。该许可证允许非商业用途，包括个人学习、研究、实验、业余项目，以及慈善、教育、公共研究、公共安全/卫生、环保和政府机构使用；**商业使用需另行取得授权**。它不是 OSI 认可的开源许可证，属于 source-available（源码可见）许可。
 
-分发包内含以下第三方组件，发布前请自行核对并附上相应许可证与源码获取方式：
+许可证仅覆盖为本项目编写的代码与文档，**不覆盖**下列第三方组件。完整清单、版权声明、许可证全文与源码获取方式见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [LICENSES/](LICENSES/)：
 
-- Termux 派生 JNI 源码（`app/src/main/cpp/termux.c`）— Termux 项目采用 GPLv3
-- `libproot.so` / `libproot_loader.so` — proot，GPLv2+
-- `libdropbear.so` — Dropbear，MIT
-- `libsftpserver.so` — OpenSSH sftp-server，BSD
-- JSch — BSD；OkHttp、Shizuku、AndroidX/Compose — Apache-2.0
+- `libproot.so` / `libproot_loader.so` — proot，**GPL-2.0-or-later**；内含 talloc 2.4.2（LGPL-3.0-or-later）。proot 以独立进程方式调用，与本项目原创代码属于聚合分发；其 GPL 权利（包括商业使用、修改与再分发）不受本项目非商业条款限制。**再分发含 proot 的 APK 时，你必须自行满足 GPL-2.0 的完整对应源码与构建信息义务。**
+- `app/src/main/cpp/termux.c` — 与上游 Termux `terminal-emulator` 逐字节一致。Termux 在 `LICENSE.md` 中将 `terminal-emulator` 库列为 Apache-2.0 例外；本仓库据此按 Apache-2.0 分发该文件。若该文件在特定情形下被认定为 GPLv3-only，则以 GPLv3 为准，本项目许可证不限制相应权利。
+- `libdropbear.so` — Dropbear，MIT；`libsftpserver.so` — OpenSSH sftp-server，SSH-OpenSSH。
+- JSch — BSD-3-Clause；Shizuku API — MIT；OkHttp/Okio、AndroidX、Jetpack Compose、Kotlin、kotlinx — Apache-2.0。
 
-其中 GPL 组件对整体分发附带源码与许可证义务，选择宽松许可证前请进行合规评估。
+> 上表是对第三方许可证的摘要，不构成法律意见。商业使用、再分发或嵌入其他产品前，请阅读 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 中的完整义务说明。
