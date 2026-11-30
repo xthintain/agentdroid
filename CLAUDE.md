@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-AgentDroid (v4.3.0, `com.agentdroid.app`) is a native Android autonomous coding/ops agent: Kotlin + Jetpack Compose/Material 3, a plugin-driven ReAct loop, an embedded Termux/proot shell, in-process file indexing, per-session SSH (client and embedded server), and Android system APIs (SDK, Accessibility, Shizuku).
+AgentDroid (v4.7.1, `com.agentdroid.app`) is a native Android autonomous coding/ops agent: Kotlin + Jetpack Compose/Material 3, a plugin-driven ReAct loop, an embedded Termux/proot shell, in-process file indexing, per-session SSH (client and embedded server), and Android system APIs (SDK, Accessibility, Shizuku).
 
-`README.md` describes an older v1 design (external Termux `RUN_COMMAND` as the primary shell, 5 tools, 7-stage self-check). The code has moved on substantially — when README and source disagree, trust the source.
+`README.md` is a high-level overview kept roughly in sync with the code; when README and source disagree, trust the source.
 
 Language note: UI strings, plugin descriptions, and much of the prompt/skill text are Chinese; code identifiers and comments are mostly English. Match the surrounding language when editing.
 
