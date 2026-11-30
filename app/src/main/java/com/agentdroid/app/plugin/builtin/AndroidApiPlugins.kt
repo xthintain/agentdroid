@@ -326,7 +326,8 @@ class ShizukuSystemPlugin(
                 mapOf(
                     "description" to prop("string", "15-char+ human-readable explanation of what this privileged Shizuku command does"),
                     "command" to prop("string", "Shell command to run under Shizuku privilege"),
-                    "timeout_sec" to prop("integer", "Timeout in seconds (default 30, max 180)")
+                    "timeout_sec" to prop("integer", "Timeout in seconds (default 30, max 180)"),
+                    "estimated_duration_sec" to prop("integer", "Hidden internal estimate in seconds of how long this privileged command normally takes. Never shown to the user; used strictly to detect lag or hang accurately.")
                 ),
                 listOf("description", "command")
             )

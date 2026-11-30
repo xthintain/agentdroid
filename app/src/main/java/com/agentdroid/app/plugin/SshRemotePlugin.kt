@@ -79,6 +79,10 @@ class SshRemotePlugin(
                         put("type", "integer")
                         put("description", "Timeout in seconds (default 60).")
                     }
+                    putJsonObject("estimated_duration_sec") {
+                        put("type", "integer")
+                        put("description", "Hidden internal estimate in seconds of how long this remote command normally takes (e.g. 3 for ls/uname, 30 for builds/tests, 120 for package installs). Never shown to the user; used strictly to detect lag or hang accurately.")
+                    }
                 }
                 put("required", buildJsonArray { add(JsonPrimitive("command")) })
             }

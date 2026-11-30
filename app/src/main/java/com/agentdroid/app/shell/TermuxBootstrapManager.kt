@@ -49,6 +49,73 @@ class TermuxBootstrapManager(
 
     private var installJob: Job? = null
 
+    @Volatile
+    private var seccompSupportedCache: Boolean? = null
+
+    @Volatile
+    private var runtimeConfigPrepared: Boolean = false
+
+    /**
+     * Probes whether the Android kernel supports PRoot seccomp-BPF acceleration.
+     * With seccomp enabled, non-path syscalls (read/write/mmap/futex/clock_gettime) execute
+     * natively in-kernel with zero ptrace traps, yielding 4x-8x speedup inside PRoot.
+     */
+    fun isSeccompSupported(): Boolean {
+        seccompSupportedCache?.let { return it }
+        val markerOk = File(agentSpaceRootProvider(), "termux-rootfs/.seccomp_ok")
+        val markerNo = File(agentSpaceRootProvider(), "termux-rootfs/.seccomp_no")
+        if (markerOk.exists()) {
+            seccompSupportedCache = true
+            return true
+        }
+        if (markerNo.exists()) {
+            seccompSupportedCache = false
+            return false
+        }
+        if (!isReady()) return false
+        val prootBin = prootBinaryProvider() ?: return false
+        val loaderBin = prootLoaderProvider() ?: return false
+        val root = File(agentSpaceRootProvider()).absoluteFile
+        val tmpDir = File(root, "tmp").apply { mkdirs() }
+        val usr = usrDir().absoluteFile
+        val ok = runCatching {
+            val pb = ProcessBuilder(
+                prootBin.absolutePath,
+                "-b", "${usr.absolutePath}:/data/data/com.termux/files/usr",
+                "/data/data/com.termux/files/usr/bin/bash",
+                "--norc", "--noprofile", "-c", "echo SECCOMP_OK"
+            ).redirectErrorStream(true)
+            val env = pb.environment()
+            env.remove("LD_PRELOAD")
+            env.remove("PROOT_NO_SECCOMP")
+            env["PROOT_TMP_DIR"] = tmpDir.absolutePath
+            env["PROOT_LOADER"] = loaderBin.absolutePath
+            env["PREFIX"] = "/data/data/com.termux/files/usr"
+            env["LD_LIBRARY_PATH"] = "/data/data/com.termux/files/usr/lib"
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().readText()
+            val finished = proc.waitFor(3, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0 && out.contains("SECCOMP_OK")
+            }
+        }.getOrDefault(false)
+        seccompSupportedCache = ok
+        runCatching {
+            if (ok) {
+                markerNo.delete()
+                markerOk.writeText("1")
+            } else {
+                markerOk.delete()
+                markerNo.writeText("1")
+            }
+        }
+        DiagnosticLogger.info("BOOTSTRAP", "PRoot seccomp-BPF probe", mapOf("enabled" to ok.toString()))
+        return ok
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
@@ -324,10 +391,13 @@ class TermuxBootstrapManager(
         val usr = usrDir().absoluteFile
         File(usr, "tmp").mkdirs()
 
-        val resolvFile = writeResolvConf()
+        val resolvFile = if (runtimeConfigPrepared) resolvConfFile() else writeResolvConf()
         val cache = cacheDir().absoluteFile
-        writeNonInteractiveAptConfig(usr)
-        repairPermissionsIfNeeded(usr)
+        if (!runtimeConfigPrepared) {
+            writeNonInteractiveAptConfig(usr)
+            repairPermissionsIfNeeded(usr)
+            runtimeConfigPrepared = true
+        }
         val cmd = listOf(
             prootBin.absolutePath,
             "--link2symlink",
@@ -346,7 +416,11 @@ class TermuxBootstrapManager(
         env.remove("LD_PRELOAD")
         env["PROOT_TMP_DIR"] = tmpDir.absolutePath
         env["PROOT_LOADER"] = loaderBin.absolutePath
-        env["PROOT_NO_SECCOMP"] = "1"
+        if (!isSeccompSupported()) {
+            env["PROOT_NO_SECCOMP"] = "1"
+        } else {
+            env.remove("PROOT_NO_SECCOMP")
+        }
         env["PREFIX"] = "/data/data/com.termux/files/usr"
         env["HOME"] = "/data/data/com.termux/files/home"
         env["AGENT_SPACE"] = root.absolutePath
@@ -498,7 +572,7 @@ if [ -f "$readyPath" ] && [ -x "$prootPath" ] && [ -f "$loaderPath" ] && [ -x "$
   unset LD_PRELOAD
   export PROOT_TMP_DIR="$tmpPath"
   export PROOT_LOADER="$loaderPath"
-  export PROOT_NO_SECCOMP=1
+  if [ ! -f "${root.absolutePath}/termux-rootfs/.seccomp_ok" ]; then export PROOT_NO_SECCOMP=1; else unset PROOT_NO_SECCOMP; fi
   export PREFIX="/data/data/com.termux/files/usr"
   export HOME="/data/data/com.termux/files/home"
   export AGENT_SPACE="${root.absolutePath}"

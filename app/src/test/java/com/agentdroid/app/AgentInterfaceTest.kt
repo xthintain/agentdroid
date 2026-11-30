@@ -11,7 +11,11 @@ import com.agentdroid.app.androidapi.ShizukuBridgeManager
 import com.agentdroid.app.plugin.WebFetchPlugin
 import com.agentdroid.app.ui.AppThemeId
 import com.agentdroid.app.ui.ObsidianColors
+import com.agentdroid.app.ui.ChatLayoutTheme
+import com.agentdroid.app.ui.ChatRawPhase
+import com.agentdroid.app.ui.ChatTimelineCompiler
 import com.agentdroid.app.ui.ThemeToneGroup
+import com.agentdroid.app.ui.TimelineFeedItem
 import com.agentdroid.app.plugin.builtin.AndroidDevicePlugin
 import com.agentdroid.app.plugin.builtin.ShizukuSystemPlugin
 import com.agentdroid.app.plugin.builtin.UiAutomationPlugin
@@ -29,6 +33,7 @@ import com.agentdroid.app.ssh.EmbeddedSshdManager
 import com.agentdroid.app.ssh.SshConfig
 import com.agentdroid.app.ssh.SshdServerConfig
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import com.agentdroid.app.llm.LlmCompatClient
@@ -37,9 +42,13 @@ import com.agentdroid.app.model.CheckStatus
 import com.agentdroid.app.model.LlmConfig
 import com.agentdroid.app.model.LlmProtocol
 import com.agentdroid.app.model.Role
+import com.agentdroid.app.model.ExecutionHealthEvaluator
 import com.agentdroid.app.model.ToolCall
+import com.agentdroid.app.model.ToolExecutionHealth
 import com.agentdroid.app.shell.OutputGuard
 import com.agentdroid.app.shell.ProcessShellExecutor
+import com.agentdroid.app.shell.ExecutionLane
+import com.agentdroid.app.shell.ShellFastPathRouter
 import com.agentdroid.app.shell.TermuxShellTools
 import com.agentdroid.app.skill.DefaultShellSkill
 import kotlinx.coroutines.test.runTest
@@ -1391,5 +1400,173 @@ class AgentInterfaceTest {
         }
         assertEquals(AppThemeId.OBSIDIAN_NIGHT, AppThemeId.fromId("nonexistent_id"))
         ObsidianColors.setActiveTheme(AppThemeId.OBSIDIAN_NIGHT)
+    }
+
+    @Test
+    fun testChatTimelineAcceptanceChecklist() {
+        // 1. Default theme is VERBOSE; unknown falls back to VERBOSE
+        assertEquals(ChatLayoutTheme.VERBOSE, ChatLayoutTheme.fromId(null))
+        assertEquals(ChatLayoutTheme.VERBOSE, ChatLayoutTheme.fromId("unknown"))
+        assertEquals(ChatLayoutTheme.TIMELINE_COMPACT, ChatLayoutTheme.fromId("timeline_compact"))
+
+        // 2. Pure thinking + prose (no tools) -> 1 ThinkingDisclosure + 1 Prose, 0 ToolTimelineCard
+        val pureMsgs = listOf(
+            AgentMessage(id = "u1", role = Role.USER, content = "你好"),
+            AgentMessage(id = "a1", role = Role.ASSISTANT, content = "<think>先确认用户意图</think>你好！有什么我可以帮你的？")
+        )
+        val pureFeed = ChatTimelineCompiler.compileFeed(pureMsgs)
+        assertEquals(1, pureFeed.count { it is TimelineFeedItem.ThinkingDisclosure })
+        assertEquals(1, pureFeed.count { it is TimelineFeedItem.Prose })
+        assertEquals(0, pureFeed.count { it is TimelineFeedItem.ToolTimelineCard })
+
+        // 3. Late reasoning tail (Think -> Prose1 -> Think("。") -> Prose2) merges into 1 Thinking + 1 Prose
+        val lateRaw = listOf(
+            ChatRawPhase.Reasoning("分析问题中"),
+            ChatRawPhase.Prose("你好！"),
+            ChatRawPhase.Reasoning("。"),
+            ChatRawPhase.Prose("我可以帮你排查构建。")
+        )
+        val compacted = ChatTimelineCompiler.compactReactPhasesForDisplay(lateRaw)
+        assertEquals(2, compacted.size)
+        assertEquals("分析问题中。", (compacted[0] as ChatRawPhase.Reasoning).text)
+        assertEquals("你好！我可以帮你排查构建。", (compacted[1] as ChatRawPhase.Prose).text)
+
+        // 4. Interleaved thinking + multiple tools without prose -> 1 aggregated Thinking (2 segs) + 1 pure ToolCard (2 steps)
+        val multiToolMsgs = listOf(
+            AgentMessage(id = "u2", role = Role.USER, content = "检查环境"),
+            AgentMessage(id = "a2", role = Role.ASSISTANT, content = "<think>第一步检查系统</think>"),
+            AgentMessage(id = "t1", role = Role.TOOL, content = "Linux", toolName = "shell_exec", toolDescription = "检查内核版本信息", metaExitCode = 0, metaDurationMs = 120),
+            AgentMessage(id = "a3", role = Role.ASSISTANT, content = "<think>第二步检查磁盘</think>"),
+            AgentMessage(id = "t2", role = Role.TOOL, content = "10G free", toolName = "shell_exec", toolDescription = "检查磁盘剩余空间", metaExitCode = 0, metaDurationMs = 80),
+            AgentMessage(id = "a4", role = Role.ASSISTANT, content = "环境检查完成。")
+        )
+        val multiFeed = ChatTimelineCompiler.compileFeed(multiToolMsgs)
+        val thinkBlock = multiFeed.filterIsInstance<TimelineFeedItem.ThinkingDisclosure>().single()
+        val toolBlock = multiFeed.filterIsInstance<TimelineFeedItem.ToolTimelineCard>().single()
+        assertEquals(2, thinkBlock.segments.size)
+        assertEquals(2, toolBlock.steps.size)
+        assertEquals(200L, toolBlock.totalDurationMs)
+
+        // 5. Prose-separated multi-round tools ([Think+Tool] -> Prose1 -> [Think+Tool] -> Prose2)
+        val splitMsgs = listOf(
+            AgentMessage(id = "u3", role = Role.USER, content = "分两步执行"),
+            AgentMessage(id = "a5", role = Role.ASSISTANT, content = "<think>思考1</think>"),
+            AgentMessage(id = "t3", role = Role.TOOL, content = "ok", toolName = "shell_exec", toolDescription = "第一轮工具调用步骤", metaExitCode = 0, metaDurationMs = 50),
+            AgentMessage(id = "a6", role = Role.ASSISTANT, content = "第一阶段完成。"),
+            AgentMessage(id = "a7", role = Role.ASSISTANT, content = "<think>思考2</think>"),
+            AgentMessage(id = "t4", role = Role.TOOL, content = "ok", toolName = "shell_exec", toolDescription = "第二轮工具调用步骤", metaExitCode = 0, metaDurationMs = 60),
+            AgentMessage(id = "a8", role = Role.ASSISTANT, content = "全部完成。")
+        )
+        val splitFeed = ChatTimelineCompiler.compileFeed(splitMsgs)
+        assertEquals(2, splitFeed.count { it is TimelineFeedItem.ThinkingDisclosure })
+        assertEquals(2, splitFeed.count { it is TimelineFeedItem.ToolTimelineCard })
+        assertEquals(2, splitFeed.count { it is TimelineFeedItem.Prose })
+    }
+
+    @Test
+    fun testHiddenEstimatedDurationHealthEvaluator() {
+        val tcInt = ToolCall("c1", "shell_exec", """{"command":"pkg install python","description":"安装 Python 运行时环境","estimated_duration_sec":120}""")
+        assertEquals(120, tcInt.extractEstimatedDurationSec())
+
+        val tcStr = ToolCall("c2", "ssh_exec", """{"command":"ls -la","description":"列出当前目录文件列表","estimated_duration_sec":"2"}""")
+        assertEquals(2, tcStr.extractEstimatedDurationSec())
+
+        val tcNone = ToolCall("c3", "shell_exec", """{"command":"echo hi","description":"输出测试文本信息内容"}""")
+        assertEquals(null, tcNone.extractEstimatedDurationSec())
+
+        // Fast command (est=2s): 5s NORMAL, 11s SLOW ("有点卡"), 23s SUSPECTED_STUCK ("疑似卡住")
+        assertEquals(ToolExecutionHealth.NORMAL, ExecutionHealthEvaluator.evaluate(5_000L, 2))
+        assertEquals(ToolExecutionHealth.SLOW, ExecutionHealthEvaluator.evaluate(11_000L, 2))
+        assertEquals("有点卡", ExecutionHealthEvaluator.evaluate(11_000L, 2).label)
+        assertEquals(ToolExecutionHealth.SUSPECTED_STUCK, ExecutionHealthEvaluator.evaluate(23_000L, 2))
+        assertEquals("疑似卡住", ExecutionHealthEvaluator.evaluate(23_000L, 2).label)
+
+        // Heavy command (est=120s): 35s & 150s still NORMAL (no false 30s stall!), 185s SLOW, 305s SUSPECTED_STUCK
+        assertEquals(ToolExecutionHealth.NORMAL, ExecutionHealthEvaluator.evaluate(35_000L, 120))
+        assertEquals(ToolExecutionHealth.NORMAL, ExecutionHealthEvaluator.evaluate(150_000L, 120))
+        assertEquals(ToolExecutionHealth.SLOW, ExecutionHealthEvaluator.evaluate(185_000L, 120))
+        assertEquals(ToolExecutionHealth.SUSPECTED_STUCK, ExecutionHealthEvaluator.evaluate(305_000L, 120))
+
+        // Default fallback (null -> 15s): 20s NORMAL, 24s SLOW, 38s SUSPECTED_STUCK
+        assertEquals(ToolExecutionHealth.NORMAL, ExecutionHealthEvaluator.evaluate(20_000L, null))
+        assertEquals(ToolExecutionHealth.SLOW, ExecutionHealthEvaluator.evaluate(24_000L, null))
+        assertEquals(ToolExecutionHealth.SUSPECTED_STUCK, ExecutionHealthEvaluator.evaluate(38_000L, null))
+    }
+
+    @Test
+    fun testHybridFastPathRouterAndZeroForkSafety() {
+        // Pure POSIX / Toybox commands go to zero-ptrace NATIVE_FAST even when bootstrap is ready
+        assertEquals(ExecutionLane.NATIVE_FAST, ShellFastPathRouter.classify("ls -la", bootstrapReady = true))
+        assertEquals(ExecutionLane.NATIVE_FAST, ShellFastPathRouter.classify("cat README.md | grep Agent | wc -l", bootstrapReady = true))
+        assertEquals(ExecutionLane.NATIVE_FAST, ShellFastPathRouter.classify("mkdir -p tmp/a && cp foo tmp/a", bootstrapReady = true))
+
+        // Termux packages and $PREFIX references route directly to PROOT_TERMUX
+        assertEquals(ExecutionLane.PROOT_TERMUX, ShellFastPathRouter.classify("pkg install python", bootstrapReady = true))
+        assertEquals(ExecutionLane.PROOT_TERMUX, ShellFastPathRouter.classify("python3 -c 'print(1)'", bootstrapReady = true))
+        assertEquals(ExecutionLane.PROOT_TERMUX, ShellFastPathRouter.classify("git status", bootstrapReady = true))
+        assertEquals(ExecutionLane.PROOT_TERMUX, ShellFastPathRouter.classify("ls \$PREFIX/bin", bootstrapReady = true))
+
+        // Learned Termux binaries auto-promote to PROOT_TERMUX
+        assertEquals(ExecutionLane.PROOT_TERMUX, ShellFastPathRouter.classify("mytool --version", bootstrapReady = true, learnedProotCommands = setOf("mytool")))
+
+        // Zero-fork safety: safe single-line commands skip subshell fork; `exit` stays isolated in subshell
+        assertTrue(ShellFastPathRouter.canRunZeroFork("ls -la && pwd"))
+        assertFalse(ShellFastPathRouter.canRunZeroFork("echo fail; exit 1"))
+        assertFalse(ShellFastPathRouter.canRunZeroFork("set -e && echo hi"))
+    }
+
+    @Test
+    fun testForceCancelImmediateUnlocksUiAndFencesStaleRun() = kotlinx.coroutines.runBlocking {
+        val fakeLlm = object : com.agentdroid.app.llm.LlmClient {
+            override suspend fun chat(
+                messages: List<AgentMessage>,
+                tools: List<com.agentdroid.app.model.ToolDefinition>,
+                config: LlmConfig
+            ) = com.agentdroid.app.model.LlmResponse("done")
+
+            override suspend fun chatStream(
+                messages: List<AgentMessage>,
+                tools: List<com.agentdroid.app.model.ToolDefinition>,
+                config: LlmConfig,
+                onDelta: (String) -> Unit
+            ): com.agentdroid.app.model.LlmResponse {
+                onDelta("部分流式内容...")
+                kotlinx.coroutines.delay(5000)
+                onDelta("迟到的旧输出")
+                return com.agentdroid.app.model.LlmResponse("迟到的旧输出")
+            }
+        }
+        val executor = ProcessShellExecutor("/tmp", "/tmp")
+        val tools = TermuxShellTools(executor, { "/tmp" }, { "/tmp" })
+        val engine = AgentEngine(
+            llmClient = fakeLlm,
+            shellTools = tools,
+            shellExecutor = executor,
+            contextManager = ContextManager(),
+            configProvider = { LlmConfig(apiKey = "test-key", model = "test-model") }
+        )
+
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            engine.sendUserMessage("执行一个慢任务")
+        }
+        var waited = 0
+        while (!engine.state.value.isRunning && waited < 1000) {
+            kotlinx.coroutines.delay(10)
+            waited += 10
+        }
+        assertTrue("Engine should be running before cancel", engine.state.value.isRunning)
+
+        val t0 = System.currentTimeMillis()
+        engine.forceCancelImmediate("已停止当前对话")
+        val cancelMs = System.currentTimeMillis() - t0
+
+        assertTrue("Cancel must be instant (<50ms), was ${cancelMs}ms", cancelMs < 50)
+        assertFalse(engine.state.value.isRunning)
+        assertEquals("", engine.state.value.streamingContent)
+        assertEquals(null, engine.state.value.activeToolName)
+
+        job.cancel()
+        kotlinx.coroutines.delay(50)
+        assertFalse("Stale run must never flip isRunning back to true", engine.state.value.isRunning)
     }
 }

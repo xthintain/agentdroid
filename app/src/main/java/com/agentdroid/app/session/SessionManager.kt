@@ -281,8 +281,21 @@ class SessionManager(
 
     fun stopActive() {
         val sid = _activeSessionId.value
-        jobs.remove(sid)?.cancel()
-        _runningSessionIds.value = _runningSessionIds.value - sid
+        val jobToCancel = jobs.remove(sid)
+        // 1. Instant frontend state flip (<1ms): unlock composer & clear sticky banner immediately
+        engines[sid]?.forceCancelImmediate("已停止当前对话")
+        engines[sid]?.state?.value?.let { _activeUiState.value = it }
+        val afterRunning = _runningSessionIds.value - sid
+        _runningSessionIds.value = afterRunning
+        onRunningCountChanged(afterRunning.size, "")
+
+        // 2. Asynchronous teardown: cancel this session's coroutine. EmbeddedTermuxExecutor
+        //    installs a cancellation hook per execute() that destroys only the worker owned
+        //    by that coroutine, so other sessions' in-flight commands are left untouched.
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { jobToCancel?.cancel() }
+            refreshSessions()
+        }
     }
 
     fun runSelfCheckOnActive() {

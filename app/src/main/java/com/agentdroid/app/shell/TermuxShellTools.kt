@@ -74,6 +74,10 @@ class TermuxShellTools(
                         put("type", "integer")
                         put("description", "Timeout in seconds (default 60).")
                     }
+                    putJsonObject("estimated_duration_sec") {
+                        put("type", "integer")
+                        put("description", "Hidden internal estimate in seconds of how long this command normally takes (e.g. 2 for ls/git status, 20 for tests, 120 for pkg install/gradle build). Never shown to the user; used strictly to detect lag or hang accurately.")
+                    }
                 }
                 put("required", buildJsonArray { add(JsonPrimitive("command")) })
             }

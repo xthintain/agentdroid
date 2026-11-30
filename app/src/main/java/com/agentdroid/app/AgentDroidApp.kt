@@ -35,6 +35,7 @@ import com.agentdroid.app.ssh.PersistentSshManager
 import com.agentdroid.app.ssh.SshConfig
 import com.agentdroid.app.ssh.SshdServerConfig
 import com.agentdroid.app.ui.AppThemeId
+import com.agentdroid.app.ui.ChatLayoutTheme
 import com.termux.terminal.JNI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +106,9 @@ class AgentDroidApp : Application() {
     private val _themeId = MutableStateFlow(AppThemeId.OBSIDIAN_NIGHT)
     val themeId: StateFlow<AppThemeId> = _themeId.asStateFlow()
 
+    private val _chatLayoutTheme = MutableStateFlow(ChatLayoutTheme.VERBOSE)
+    val chatLayoutTheme: StateFlow<ChatLayoutTheme> = _chatLayoutTheme.asStateFlow()
+
     private val runningAgents = AtomicInteger(0)
     private val runningTerminals = AtomicInteger(0)
     @Volatile private var lastAgentTitle: String = ""
@@ -125,6 +129,7 @@ class AgentDroidApp : Application() {
         _sshConfig.value = configStore.loadSsh()
         _sshdConfig.value = configStore.loadSshd()
         _themeId.value = AppThemeId.fromId(configStore.loadThemeId())
+        _chatLayoutTheme.value = ChatLayoutTheme.fromId(configStore.loadChatLayoutTheme())
 
         shellExecutor = EmbeddedTermuxExecutor(
             agentSpaceRootProvider = { _config.value.agentSpaceRoot },
@@ -144,6 +149,7 @@ class AgentDroidApp : Application() {
             appScope.launch { bootstrapManager.runSecondStageIfNeeded() }
         }
         shellExecutor.attachBootstrapManager(bootstrapManager)
+        shellExecutor.prewarmAsync(appScope)
 
         val knownHosts = File(filesDir, "ssh_known_hosts.txt")
         sshManager = PersistentSshManager(
@@ -155,7 +161,7 @@ class AgentDroidApp : Application() {
         DiagnosticLogger.init(
             baseDir = filesDir,
             envInfo = mapOf(
-                "app_version" to "4.3.0",
+                "app_version" to "4.7.1",
                 "android_sdk" to Build.VERSION.SDK_INT.toString(),
                 "target_sdk" to applicationInfo.targetSdkVersion.toString(),
                 "device" to "${Build.MANUFACTURER} ${Build.MODEL}",
@@ -437,5 +443,10 @@ class AgentDroidApp : Application() {
     fun setTheme(theme: AppThemeId) {
         _themeId.value = theme
         configStore.saveThemeId(theme.id)
+    }
+
+    fun setChatLayoutTheme(layout: ChatLayoutTheme) {
+        _chatLayoutTheme.value = layout
+        configStore.saveChatLayoutTheme(layout.id)
     }
 }

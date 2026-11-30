@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicLong
 import java.util.UUID
 
 /**
@@ -39,6 +40,7 @@ class AgentEngine(
     private val onMessagesReplaced: ((List<AgentMessage>, Int) -> Unit)? = null,
     private val sessionSshConfigProvider: (() -> SshConfig)? = null
 ) {
+    private val runGeneration = AtomicLong(0L)
     private val _state = MutableStateFlow(AgentUiState())
     val state: StateFlow<AgentUiState> = _state.asStateFlow()
 
@@ -92,6 +94,7 @@ class AgentEngine(
             lastError = cur.lastError,
             streamingContent = cur.streamingContent,
             activeToolDescription = cur.activeToolDescription,
+            activeToolEstimatedDurationSec = cur.activeToolEstimatedDurationSec,
             activeToolStartedAtMs = cur.activeToolStartedAtMs
         )
     }
@@ -157,7 +160,26 @@ class AgentEngine(
         return report
     }
 
+    /**
+     * Immediately flips frontend UI state to idle/stopped (<1ms) and fences off any in-flight
+     * coroutine so backend teardown can finish asynchronously without re-locking the UI.
+     */
+    fun forceCancelImmediate(reason: String = "已停止当前对话") {
+        runGeneration.incrementAndGet()
+        val cur = _state.value
+        _state.value = cur.copy(
+            isRunning = false,
+            activeToolName = null,
+            activeToolDescription = null,
+            activeToolStartedAtMs = null,
+            activeToolEstimatedDurationSec = null,
+            streamingContent = "",
+            lastError = reason
+        )
+    }
+
     suspend fun sendUserMessage(userText: String) {
+        val myGen = runGeneration.incrementAndGet()
         if (userText.isBlank()) return
         val cfg = configProvider()
         contextManager.ensureSystemPrompt(composeSystemPrompt(cfg))
@@ -187,7 +209,13 @@ class AgentEngine(
                     tools = activeTools,
                     config = cfg
                 ) { partial ->
-                    emitState(isRunning = true, activeToolName = null, streamingContent = partial, lastError = null)
+                    emitState(
+                        isRunning = true,
+                        activeToolName = null,
+                        streamingContent = partial,
+                        lastError = null,
+                        expectedGen = myGen
+                    )
                 }
                 DiagnosticLogger.info(
                     "LLM",
@@ -204,20 +232,25 @@ class AgentEngine(
                     content = response.content,
                     toolCalls = response.toolCalls
                 )
+                if (runGeneration.get() != myGen) return
                 contextManager.append(assistantMsg)
                 onMessageAppended?.invoke(assistantMsg)
-                emitState(isRunning = response.toolCalls.isNotEmpty(), activeToolName = null, lastError = null)
+                emitState(isRunning = response.toolCalls.isNotEmpty(), activeToolName = null, lastError = null, expectedGen = myGen)
 
                 if (response.toolCalls.isEmpty()) break
 
                 for (tc in response.toolCalls) {
+                    if (runGeneration.get() != myGen) return
                     val toolDesc = tc.extractDescription()
+                    val estDurationSec = tc.extractEstimatedDurationSec()
                     emitState(
                         isRunning = true,
                         activeToolName = tc.name,
                         activeToolDescription = toolDesc,
                         activeToolStartedAtMs = System.currentTimeMillis(),
-                        lastError = null
+                        activeToolEstimatedDurationSec = estDurationSec,
+                        lastError = null,
+                        expectedGen = myGen
                     )
                     val execRes = pluginRegistry.dispatchTool(tc)
                     DiagnosticLogger.log(
@@ -235,24 +268,25 @@ class AgentEngine(
                         metaExitCode = execRes.exitCode,
                         metaDurationMs = execRes.durationMs
                     )
+                    if (runGeneration.get() != myGen) return
                     contextManager.append(toolMsg)
                     onMessageAppended?.invoke(toolMsg)
-                    emitState(isRunning = true, activeToolName = null, activeToolDescription = null, lastError = null)
+                    emitState(isRunning = true, activeToolName = null, activeToolDescription = null, lastError = null, expectedGen = myGen)
                 }
 
                 if (pluginRegistry.isEnabled("context.compaction") && contextManager.compactIfNeeded(llmClient, cfg)) {
                     onMessagesReplaced?.invoke(contextManager.snapshot(), contextManager.stats(cfg).compactionCount)
                 }
-                emitState(isRunning = true, activeToolName = null, lastError = null)
+                emitState(isRunning = true, activeToolName = null, lastError = null, expectedGen = myGen)
             }
-            emitState(isRunning = false, activeToolName = null, lastError = null)
+            emitState(isRunning = false, activeToolName = null, lastError = null, expectedGen = myGen)
         } catch (ce: CancellationException) {
             DiagnosticLogger.warn("AGENT", "Run cancelled by user")
-            emitState(isRunning = false, activeToolName = null, lastError = "Stopped by user")
+            emitState(isRunning = false, activeToolName = null, lastError = "已停止当前对话", expectedGen = myGen)
             throw ce
         } catch (e: Exception) {
             DiagnosticLogger.error("AGENT", "Run failed: ${e.javaClass.simpleName}: ${e.message}")
-            emitState(isRunning = false, activeToolName = null, lastError = e.message ?: e.toString())
+            emitState(isRunning = false, activeToolName = null, lastError = e.message ?: e.toString(), expectedGen = myGen)
         }
     }
 
@@ -277,8 +311,11 @@ class AgentEngine(
         lastError: String?,
         streamingContent: String = "",
         activeToolDescription: String? = null,
-        activeToolStartedAtMs: Long? = null
+        activeToolStartedAtMs: Long? = null,
+        activeToolEstimatedDurationSec: Int? = null,
+        expectedGen: Long? = null
     ) {
+        if (expectedGen != null && runGeneration.get() != expectedGen) return
         val cfg = configProvider()
         val resolvedStartMs = if (activeToolName != null) {
             activeToolStartedAtMs ?: _state.value.activeToolStartedAtMs ?: System.currentTimeMillis()
@@ -299,6 +336,7 @@ class AgentEngine(
             activeToolName = activeToolName,
             activeToolDescription = activeToolDescription,
             activeToolStartedAtMs = resolvedStartMs,
+            activeToolEstimatedDurationSec = if (activeToolName != null) activeToolEstimatedDurationSec else null,
             streamingContent = streamingContent,
             hasEarlierMessages = hasEarlier,
             lastError = lastError

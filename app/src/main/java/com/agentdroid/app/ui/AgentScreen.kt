@@ -109,7 +109,9 @@ import com.agentdroid.app.model.CheckStatus
 import com.agentdroid.app.model.ContextStats
 import com.agentdroid.app.model.LlmConfig
 import com.agentdroid.app.model.LlmProtocol
+import com.agentdroid.app.model.ExecutionHealthEvaluator
 import com.agentdroid.app.model.Role
+import com.agentdroid.app.model.ToolExecutionHealth
 import com.agentdroid.app.plugin.PluginCategory
 import com.agentdroid.app.plugin.PluginState
 import com.agentdroid.app.skill.AgentSkill
@@ -145,6 +147,14 @@ fun AgentScreen(
     uiState: AgentUiState,
     currentTheme: AppThemeId = AppThemeId.OBSIDIAN_NIGHT,
     onSelectTheme: (AppThemeId) -> Unit = {},
+    chatLayoutTheme: ChatLayoutTheme = ChatLayoutTheme.VERBOSE,
+    onSelectChatLayout: (ChatLayoutTheme) -> Unit = {},
+    bridgePort: Int = 0,
+    shizukuAlive: Boolean = false,
+    shizukuGranted: Boolean = false,
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onRequestShizukuPermission: () -> Unit = {},
+    onOpenShizukuApp: () -> Unit = {},
     config: LlmConfig,
     sshConfig: SshConfig,
     sshdConfig: SshdServerConfig = SshdServerConfig(),
@@ -320,6 +330,7 @@ fun AgentScreen(
                         useRemote = useRemoteTarget && sshConfig.isConfigured,
                         enabledPluginsCount = enabledPluginsCount,
                         totalPluginsCount = pluginStates.size,
+                        chatLayoutTheme = chatLayoutTheme,
                         lastCrashLog = lastCrashLog,
                         onDismissCrashLog = onDismissCrashLog,
                         onCopyText = onCopyText,
@@ -432,11 +443,19 @@ fun AgentScreen(
     }
 
     if (showSettings) {
-        SettingsDialog(
+        ProSettingsDialog(
             initial = config,
+            initialSsh = sshConfig,
             currentTheme = currentTheme,
             onSelectTheme = onSelectTheme,
-            initialSsh = sshConfig,
+            chatLayoutTheme = chatLayoutTheme,
+            onSelectChatLayout = onSelectChatLayout,
+            bridgePort = bridgePort,
+            shizukuAlive = shizukuAlive,
+            shizukuGranted = shizukuGranted,
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+            onRequestShizukuPermission = onRequestShizukuPermission,
+            onOpenShizukuApp = onOpenShizukuApp,
             initialTab = settingsInitialTab,
             onDismiss = { showSettings = false },
             onSave = { llm, ssh ->
@@ -761,6 +780,7 @@ private fun ChatTabContent(
     useRemote: Boolean,
     enabledPluginsCount: Int,
     totalPluginsCount: Int,
+    chatLayoutTheme: ChatLayoutTheme = ChatLayoutTheme.VERBOSE,
     lastCrashLog: String?,
     onDismissCrashLog: () -> Unit,
     onCopyText: (String) -> Unit,
@@ -954,51 +974,86 @@ private fun ChatTabContent(
                     }
                 }
             }
-            items(uiState.messages, key = { it.id }) { msg ->
-                ProMessageRow(
-                    msg = msg,
-                    modelName = config.model,
-                    onCopyText = onCopyText
+            if (chatLayoutTheme == ChatLayoutTheme.TIMELINE_COMPACT) {
+                val timelineItems = ChatTimelineCompiler.compileFeed(
+                    messages = uiState.messages,
+                    activeToolName = uiState.activeToolName,
+                    activeToolDescription = uiState.activeToolDescription,
+                    activeToolElapsedMs = toolElapsedMs,
+                    activeToolEstimatedDurationSec = uiState.activeToolEstimatedDurationSec,
+                    streamingContent = uiState.streamingContent,
+                    isRunning = uiState.isRunning
                 )
-            }
-            if (!uiState.activeToolName.isNullOrBlank()) {
-                item(key = "live_running_tool_${uiState.activeToolName}_${uiState.activeToolStartedAtMs}") {
-                    LiveToolExecutionCard(
-                        toolName = uiState.activeToolName,
-                        toolDescription = uiState.activeToolDescription,
-                        elapsedMs = toolElapsedMs,
-                        onStop = onStop
-                    )
-                }
-            }
-            if (uiState.streamingContent.isNotBlank()) {
-                item(key = "live_streaming") {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(ObsidianColors.Cyan)
-                            )
-                            Text(
-                                text = "AgentDroid · streaming...",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = ObsidianColors.Cyan
-                            )
-                        }
-                        MarkdownMessageContent(
-                            text = FollowUpSuggestionEngine.stripSuggestionsTag(uiState.streamingContent) + " ▍",
+                items(timelineItems, key = { it.stableKey }) { entry ->
+                    when (entry) {
+                        is TimelineFeedItem.UserOrSummary -> ProMessageRow(
+                            msg = entry.msg,
+                            modelName = config.model,
+                            onCopyText = onCopyText
+                        )
+                        is TimelineFeedItem.ThinkingDisclosure -> CardlessThinkingDisclosure(
+                            block = entry,
+                            onCopyText = onCopyText
+                        )
+                        is TimelineFeedItem.ToolTimelineCard -> NativeToolTimelineCard(
+                            block = entry,
+                            onCopyText = onCopyText
+                        )
+                        is TimelineFeedItem.Prose -> MarkdownMessageContent(
+                            text = if (entry.isStreaming) entry.text + " ▍" else entry.text,
                             onCopyCode = onCopyText,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            } else {
+                items(uiState.messages, key = { it.id }) { msg ->
+                    ProMessageRow(
+                        msg = msg,
+                        modelName = config.model,
+                        onCopyText = onCopyText
+                    )
+                }
+                if (!uiState.activeToolName.isNullOrBlank()) {
+                    item(key = "live_running_tool_${uiState.activeToolName}_${uiState.activeToolStartedAtMs}") {
+                        LiveToolExecutionCard(
+                            toolName = uiState.activeToolName,
+                            toolDescription = uiState.activeToolDescription,
+                            elapsedMs = toolElapsedMs,
+                            estimatedDurationSec = uiState.activeToolEstimatedDurationSec,
+                            onStop = onStop
+                        )
+                    }
+                }
+                if (uiState.streamingContent.isNotBlank()) {
+                    item(key = "live_streaming") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(ObsidianColors.Cyan)
+                                )
+                                Text(
+                                    text = "AgentDroid · streaming...",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = ObsidianColors.Cyan
+                                )
+                            }
+                            MarkdownMessageContent(
+                                text = FollowUpSuggestionEngine.stripSuggestionsTag(uiState.streamingContent) + " ▍",
+                                onCopyCode = onCopyText,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
@@ -2732,206 +2787,6 @@ private fun DiagnosticLogDialog(
 }
 
 @Composable
-private fun SettingsDialog(
-    initial: LlmConfig,
-    initialSsh: SshConfig,
-    currentTheme: AppThemeId = AppThemeId.OBSIDIAN_NIGHT,
-    onSelectTheme: (AppThemeId) -> Unit = {},
-    initialTab: Int = 0,
-    onDismiss: () -> Unit,
-    onSave: (LlmConfig, SshConfig) -> Unit
-) {
-    var tab by remember { mutableStateOf(initialTab) }
-    var protocol by remember { mutableStateOf(initial.protocol) }
-    var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    var apiKey by remember { mutableStateOf(initial.apiKey) }
-    var model by remember { mutableStateOf(initial.model) }
-    var maxTokens by remember { mutableStateOf(initial.maxContextTokens.toString()) }
-    var workspace by remember { mutableStateOf(initial.termuxWorkspace) }
-
-    var sshHost by remember { mutableStateOf(initialSsh.host) }
-    var sshPort by remember { mutableStateOf(initialSsh.port.toString()) }
-    var sshUser by remember { mutableStateOf(initialSsh.username) }
-    var sshAuth by remember { mutableStateOf(initialSsh.authType) }
-    var sshPass by remember { mutableStateOf(initialSsh.password) }
-    var sshKey by remember { mutableStateOf(initialSsh.privateKeyPem) }
-    var sshOs by remember { mutableStateOf(initialSsh.osHint) }
-    var sshCwd by remember { mutableStateOf(initialSsh.defaultCwd) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = ObsidianColors.SurfaceCard,
-        title = { Text("设置 · 模型 / SSH / 主题", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("LLM", fontSize = 12.sp) })
-                    FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("SSH 远程", fontSize = 12.sp) })
-                    FilterChip(selected = tab == 2, onClick = { tab = 2 }, label = { Text("外观主题", fontSize = 12.sp) })
-                }
-                if (tab == 0) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = protocol == LlmProtocol.OPENAI_COMPAT,
-                            onClick = {
-                                protocol = LlmProtocol.OPENAI_COMPAT
-                                if (baseUrl.contains("anthropic")) baseUrl = "https://api.openai.com/v1"
-                            },
-                            label = { Text("OpenAI 兼容") }
-                        )
-                        FilterChip(
-                            selected = protocol == LlmProtocol.ANTHROPIC_COMPAT,
-                            onClick = {
-                                protocol = LlmProtocol.ANTHROPIC_COMPAT
-                                if (baseUrl.contains("openai")) baseUrl = "https://api.anthropic.com/v1"
-                            },
-                            label = { Text("Anthropic 兼容") }
-                        )
-                    }
-                    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = maxTokens, onValueChange = { maxTokens = it.filter(Char::isDigit) }, label = { Text("Max Context Tokens") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = workspace, onValueChange = { workspace = it }, label = { Text("本地 Workspace 路径") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                } else if (tab == 1) {
-                    Text("零残留模式：不在远端落文件或启动 Server，Linux 走 sh -s Stdin，Windows 走 PowerShell UTF-16LE Base64。", fontSize = 11.5.sp, color = ObsidianColors.TextSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = sshOs == RemoteOsHint.AUTO, onClick = { sshOs = RemoteOsHint.AUTO }, label = { Text("Auto") })
-                        FilterChip(selected = sshOs == RemoteOsHint.LINUX, onClick = { sshOs = RemoteOsHint.LINUX }, label = { Text("Linux") })
-                        FilterChip(selected = sshOs == RemoteOsHint.WINDOWS, onClick = { sshOs = RemoteOsHint.WINDOWS }, label = { Text("Windows") })
-                    }
-                    OutlinedTextField(value = sshHost, onValueChange = { sshHost = it }, label = { Text("Host / IP") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = sshUser, onValueChange = { sshUser = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = sshPort, onValueChange = { sshPort = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true, modifier = Modifier.width(88.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = sshAuth == SshAuthType.PASSWORD, onClick = { sshAuth = SshAuthType.PASSWORD }, label = { Text("密码") })
-                        FilterChip(selected = sshAuth == SshAuthType.PRIVATE_KEY, onClick = { sshAuth = SshAuthType.PRIVATE_KEY }, label = { Text("SSH 私钥") })
-                    }
-                    if (sshAuth == SshAuthType.PASSWORD) {
-                        OutlinedTextField(value = sshPass, onValueChange = { sshPass = it }, label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    } else {
-                        OutlinedTextField(value = sshKey, onValueChange = { sshKey = it }, label = { Text("Private Key PEM") }, maxLines = 4, modifier = Modifier.fillMaxWidth())
-                    }
-                    OutlinedTextField(value = sshCwd, onValueChange = { sshCwd = it }, label = { Text("默认远端目录 (可选)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                } else {
-                    Text(
-                        "点击任意主题即可实时预览并自动保存（含 2 套亮色、3 套暖色与 1 套暗夜）。",
-                        fontSize = 11.5.sp,
-                        color = ObsidianColors.TextSecondary
-                    )
-                    ThemeToneGroup.entries.forEach { group ->
-                        Text(
-                            group.label,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ObsidianColors.TextSecondary,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                        )
-                        AppThemeId.entries.filter { it.group == group }.forEach { item ->
-                            val selected = item == currentTheme
-                            val p = item.palette
-                            Surface(
-                                onClick = { onSelectTheme(item) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = p.surfaceCard,
-                                border = BorderStroke(
-                                    width = if (selected) 2.dp else 1.dp,
-                                    color = if (selected) p.accentBlue else p.borderSubtle
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    // Mini swatch preview: canvas + accent + semantic dots
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(p.bgDeep)
-                                            .border(1.dp, p.borderSubtle, RoundedCornerShape(9.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Box(Modifier.size(8.dp).clip(CircleShape).background(p.accentBlue))
-                                            Box(Modifier.size(8.dp).clip(CircleShape).background(p.semanticGreen))
-                                            Box(Modifier.size(8.dp).clip(CircleShape).background(p.semanticAmber))
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            item.displayName,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = p.textPrimary
-                                        )
-                                        Text(
-                                            item.subtitle,
-                                            fontSize = 11.sp,
-                                            color = p.textSecondary
-                                        )
-                                    }
-                                    if (selected) {
-                                        Text(
-                                            "当前",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = p.onAccent,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(p.accentBlue)
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                onSave(
-                    initial.copy(
-                        protocol = protocol,
-                        baseUrl = baseUrl.trim(),
-                        apiKey = apiKey.trim(),
-                        model = model.trim(),
-                        maxContextTokens = maxTokens.toIntOrNull()?.coerceAtLeast(2048) ?: 32_000,
-                        termuxWorkspace = workspace.trim()
-                    ),
-                    initialSsh.copy(
-                        host = sshHost.trim(),
-                        port = sshPort.toIntOrNull()?.coerceIn(1, 65535) ?: 22,
-                        username = sshUser.trim(),
-                        authType = sshAuth,
-                        password = sshPass,
-                        privateKeyPem = sshKey.trim(),
-                        osHint = sshOs,
-                        defaultCwd = sshCwd.trim()
-                    )
-                )
-            }) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
-}
-
-
-@Composable
 private fun ProSessionsDrawerContent(
     sessions: List<SessionMeta>,
     backgroundKeepAlive: Boolean = true,
@@ -3910,22 +3765,20 @@ private fun LiveToolExecutionCard(
     toolName: String,
     toolDescription: String?,
     elapsedMs: Long,
+    estimatedDurationSec: Int? = null,
     onStop: () -> Unit
 ) {
     val isSsh = toolName.startsWith("ssh_")
-    val isStalled = elapsedMs >= 25_000L
-    val isSlow = elapsedMs >= 8_000L && !isStalled
+    val health = ExecutionHealthEvaluator.evaluate(elapsedMs, estimatedDurationSec)
+    val isStalled = health == ToolExecutionHealth.SUSPECTED_STUCK
+    val isSlow = health == ToolExecutionHealth.SLOW
     val accent = when {
         isStalled -> ObsidianColors.SemanticRed
         isSlow -> ObsidianColors.SemanticAmber
         isSsh -> ObsidianColors.Cyan
         else -> ObsidianColors.AccentBlue
     }
-    val statusLabel = when {
-        isStalled -> "疑似卡住"
-        isSlow -> "耗时较长"
-        else -> "运行中"
-    }
+    val statusLabel = health.label
     val pulseTransition = rememberInfiniteTransition(label = "card_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
         initialValue = 0.25f,

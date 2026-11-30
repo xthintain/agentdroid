@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
@@ -28,6 +29,38 @@ data class ToolCall(
             ?.trim()
         raw?.takeIf { it.isNotEmpty() }
     }.getOrNull()
+
+    /**
+     * Hidden model-provided estimate (seconds) for how long a command normally takes.
+     * Never displayed in UI; used solely to accurately judge NORMAL / SLOW / SUSPECTED_STUCK.
+     */
+    fun extractEstimatedDurationSec(): Int? = runCatching {
+        val prim = Json.parseToJsonElement(argumentsJson)
+            .jsonObject["estimated_duration_sec"]?.jsonPrimitive ?: return@runCatching null
+        val sec = prim.intOrNull ?: prim.contentOrNull?.trim()?.toIntOrNull()
+        sec?.takeIf { it > 0 }?.coerceIn(1, 1800)
+    }.getOrNull()
+}
+
+enum class ToolExecutionHealth(val label: String) {
+    NORMAL("运行中"),
+    SLOW("有点卡"),
+    SUSPECTED_STUCK("疑似卡住")
+}
+
+object ExecutionHealthEvaluator {
+    const val DEFAULT_ESTIMATE_SEC = 15
+
+    fun evaluate(elapsedMs: Long, estimatedDurationSec: Int?): ToolExecutionHealth {
+        val estSec = (estimatedDurationSec ?: DEFAULT_ESTIMATE_SEC).coerceIn(2, 1800)
+        val slowThresholdMs = maxOf(estSec * 1500L, (estSec + 8) * 1000L)
+        val stuckThresholdMs = maxOf(estSec * 2500L, (estSec + 20) * 1000L)
+        return when {
+            elapsedMs >= stuckThresholdMs -> ToolExecutionHealth.SUSPECTED_STUCK
+            elapsedMs >= slowThresholdMs -> ToolExecutionHealth.SLOW
+            else -> ToolExecutionHealth.NORMAL
+        }
+    }
 }
 
 data class ToolDefinition(
@@ -172,6 +205,7 @@ data class AgentUiState(
     val activeToolName: String? = null,
     val activeToolDescription: String? = null,
     val activeToolStartedAtMs: Long? = null,
+    val activeToolEstimatedDurationSec: Int? = null,
     val streamingContent: String = "",
     val hasEarlierMessages: Boolean = false,
     val lastError: String? = null

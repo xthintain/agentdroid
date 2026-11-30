@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val currentTheme by app.themeId.collectAsState()
+            val currentChatLayout by app.chatLayoutTheme.collectAsState()
             val view = LocalView.current
             SideEffect {
                 val palette = currentTheme.palette
@@ -69,6 +70,8 @@ class MainActivity : ComponentActivity() {
                 val diagEvents by DiagnosticLogger.events.collectAsState()
                 val resumeSyncTick by app.sessionManager.resumeSyncTick.collectAsState()
                 val backgroundKeepAlive by app.backgroundKeepAlive.collectAsState()
+                val shizukuAlive by app.shizukuManager.binderAlive.collectAsState()
+                val shizukuGranted by app.shizukuManager.permissionGranted.collectAsState()
                 val isBatteryExempt by batteryExemptState
                 var crashBanner by remember { mutableStateOf(app.lastCrashLog) }
 
@@ -82,6 +85,21 @@ class MainActivity : ComponentActivity() {
                     uiState = uiState,
                     currentTheme = currentTheme,
                     onSelectTheme = { theme -> app.setTheme(theme) },
+                    chatLayoutTheme = currentChatLayout,
+                    onSelectChatLayout = { layout -> app.setChatLayoutTheme(layout) },
+                    bridgePort = app.localBridgeServer.port,
+                    shizukuAlive = shizukuAlive,
+                    shizukuGranted = shizukuGranted,
+                    onOpenAccessibilitySettings = {
+                        app.androidDeviceBridge.executeIntent("open_settings", "accessibility")
+                    },
+                    onRequestShizukuPermission = {
+                        val (_, msg) = app.shizukuManager.requestPermission()
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    },
+                    onOpenShizukuApp = {
+                        app.androidDeviceBridge.executeIntent("open_settings", "shizuku")
+                    },
                     config = currentConfig,
                     sshConfig = currentSshConfig,
                     sshdConfig = currentSshdConfig,

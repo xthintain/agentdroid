@@ -115,4 +115,10 @@ class ConfigStore(private val context: Context) {
     fun saveThemeId(themeId: String) {
         prefs.edit().putString("ui_theme_id", themeId).apply()
     }
+
+    fun loadChatLayoutTheme(): String = prefs.getString("chat_layout_theme", "verbose") ?: "verbose"
+
+    fun saveChatLayoutTheme(layoutId: String) {
+        prefs.edit().putString("chat_layout_theme", layoutId).apply()
+    }
 }
