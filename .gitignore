@@ -1,0 +1,29 @@
+# Gradle / Android build output
+.gradle/
+build/
+app/build/
+.cxx/
+app/.cxx/
+captures/
+*.apk
+*.aab
+*.ap_
+*.hprof
+
+# Local machine configuration
+local.properties
+*.jks
+*.keystore
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Kotlin / logs
+.kotlin/
+*.log
+
+# External sync-tool manifest (not part of the build)
+.collab/

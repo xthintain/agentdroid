@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AgentDroid</string>
+    <string name="accessibility_service_description">Allow AgentDroid to inspect screen UI nodes and perform tap, swipe, and text input actions across apps on your behalf.</string>
+</resources>
