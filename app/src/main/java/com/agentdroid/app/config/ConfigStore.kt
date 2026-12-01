@@ -6,6 +6,7 @@ import com.agentdroid.app.model.LlmProtocol
 import com.agentdroid.app.ssh.RemoteOsHint
 import com.agentdroid.app.ssh.SshAuthType
 import com.agentdroid.app.ssh.SshConfig
+import com.agentdroid.app.ssh.SshdCredentials
 import com.agentdroid.app.ssh.SshdServerConfig
 import java.io.File
 
@@ -90,14 +91,34 @@ class ConfigStore(private val context: Context) {
             .apply()
     }
 
-    fun loadSshd(): SshdServerConfig = SshdServerConfig(
-        enabled = prefs.getBoolean("sshd_enabled", false),
-        port = prefs.getInt("sshd_port", 8022),
-        username = prefs.getString("sshd_user", "agent") ?: "agent",
-        password = CredentialCipher.decrypt(prefs.getString("sshd_pass", "") ?: "").ifBlank { "agentdroid" },
-        authorizedKeys = prefs.getString("sshd_auth_keys", "") ?: "",
-        autoStart = prefs.getBoolean("sshd_autostart", true)
-    )
+    fun loadSshd(): SshdServerConfig {
+        val enabled = prefs.getBoolean("sshd_enabled", false)
+        val stored = CredentialCipher.decrypt(prefs.getString("sshd_pass", "") ?: "")
+        // Generate lazily: a disabled, never-configured SSHD must not create Keystore
+        // material during app startup. An enabled server always gets a secret before
+        // auto-start, and legacy installs are rotated immediately.
+        val password = when {
+            stored.isNotBlank() && SshdCredentials.isLegacyDefault(stored) -> rotateSshdPassword()
+            stored.isNotBlank() -> stored
+            enabled -> rotateSshdPassword()
+            else -> ""
+        }
+        return SshdServerConfig(
+            enabled = enabled,
+            port = prefs.getInt("sshd_port", 8022),
+            username = prefs.getString("sshd_user", "agent") ?: "agent",
+            password = password,
+            authorizedKeys = prefs.getString("sshd_auth_keys", "") ?: "",
+            autoStart = prefs.getBoolean("sshd_autostart", true)
+        )
+    }
+
+    /** Generates a fresh per-install secret and persists it encrypted. */
+    private fun rotateSshdPassword(): String {
+        val generated = SshdCredentials.generatePassword()
+        prefs.edit().putString("sshd_pass", CredentialCipher.encrypt(generated)).apply()
+        return generated
+    }
 
     fun saveSshd(cfg: SshdServerConfig) {
         prefs.edit()

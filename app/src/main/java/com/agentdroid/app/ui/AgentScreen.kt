@@ -123,6 +123,7 @@ import com.agentdroid.app.session.SessionIsolationMode
 import com.agentdroid.app.session.SessionMeta
 import com.agentdroid.app.session.TargetMode
 import com.agentdroid.app.ssh.SshConfig
+import com.agentdroid.app.ssh.SshdCredentials
 import com.agentdroid.app.ssh.SshdServerConfig
 import com.agentdroid.app.ssh.SshdServerStatus
 import kotlinx.coroutines.launch
@@ -3122,12 +3123,25 @@ private fun SshdConfigDialog(
                     OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("登录用户名") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = port, onValueChange = { port = it.filter(Char::isDigit) }, label = { Text("端口") }, singleLine = true, modifier = Modifier.width(92.dp))
                 }
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("登录密码（Keystore 加密存储）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("登录密码（Keystore 加密存储）") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { password = SshdCredentials.generatePassword() }) {
+                        Text("随机生成")
+                    }
+                }
+                Text(
+                    text = "登录密码必填，可点击“随机生成”；authorized_keys 为可选的公钥登录。",
+                    fontSize = 10.5.sp,
+                    color = ObsidianColors.TextMuted
                 )
                 OutlinedTextField(
                     value = authKeys,
@@ -3147,17 +3161,20 @@ private fun SshdConfigDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onSave(
-                    initial.copy(
-                        port = port.toIntOrNull()?.coerceIn(1025, 65535) ?: 8022,
-                        username = username.trim().ifBlank { "agent" },
-                        password = password.trim().ifBlank { "agentdroid" },
-                        authorizedKeys = authKeys.trim(),
-                        autoStart = autoStart
+            TextButton(
+                enabled = password.isNotBlank(),
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            port = port.toIntOrNull()?.coerceIn(1025, 65535) ?: 8022,
+                            username = username.trim().ifBlank { "agent" },
+                            password = password.trim(),
+                            authorizedKeys = authKeys.trim(),
+                            autoStart = autoStart
+                        )
                     )
-                )
-            }) { Text("保存并应用") }
+                }
+            ) { Text("保存并应用") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

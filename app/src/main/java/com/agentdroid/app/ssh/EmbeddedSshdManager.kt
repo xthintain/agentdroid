@@ -18,7 +18,8 @@ data class SshdServerConfig(
     val enabled: Boolean = false,
     val port: Int = 8022,
     val username: String = "agent",
-    val password: String = "agentdroid",
+    /** Empty means "not configured"; ConfigStore generates a random secret on first load. */
+    val password: String = "",
     val authorizedKeys: String = "",
     val autoStart: Boolean = true
 )
@@ -60,6 +61,20 @@ class EmbeddedSshdManager(
 
     fun start(config: SshdServerConfig) {
         stopInternal(emitState = false)
+        if (config.password.isBlank()) {
+            desiredEnabled = false
+            DiagnosticLogger.warn("SSHD", "Refusing to start without a login password")
+            publish(
+                SshdServerStatus(
+                    running = false,
+                    port = config.port,
+                    username = config.username.ifBlank { "agent" },
+                    lanIp = detectLanIpv4(),
+                    lastError = "未设置登录密码，SSHD 未启动"
+                )
+            )
+            return
+        }
         desiredEnabled = true
         supervisorJob = scope.launch(Dispatchers.IO) {
             var restarts = 0

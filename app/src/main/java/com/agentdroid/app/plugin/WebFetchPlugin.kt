@@ -1,5 +1,6 @@
 package com.agentdroid.app.plugin
 
+import com.agentdroid.app.BuildConfig
 import com.agentdroid.app.diag.DiagnosticLogger
 import com.agentdroid.app.model.CheckStatus
 import com.agentdroid.app.model.LlmConfig
@@ -89,7 +90,7 @@ class WebFetchPlugin(
         try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "AgentDroid/3.3.0 (Android)")
+                .header("User-Agent", "AgentDroid/${BuildConfig.VERSION_NAME} (Android)")
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->

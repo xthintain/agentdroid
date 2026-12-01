@@ -1,5 +1,6 @@
 package com.agentdroid.app.shell
 
+import com.agentdroid.app.BuildConfig
 import com.agentdroid.app.diag.DiagnosticLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -462,7 +463,7 @@ class TermuxBootstrapManager(
     private fun downloadToFile(url: String, dest: File, onBytes: (Long, Long) -> Unit) {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "AgentDroid/3.9.0")
+            .header("User-Agent", "AgentDroid/${BuildConfig.VERSION_NAME}")
             .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {

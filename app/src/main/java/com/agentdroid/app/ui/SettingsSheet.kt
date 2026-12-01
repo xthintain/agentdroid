@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.agentdroid.app.BuildConfig
 import com.agentdroid.app.androidapi.AgentAccessibilityService
 import com.agentdroid.app.model.LlmConfig
 import com.agentdroid.app.model.LlmProtocol
@@ -992,7 +993,7 @@ private fun SystemApiSettingsTab(
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                "AgentDroid v4.7.1 · com.agentdroid.app",
+                "AgentDroid v${BuildConfig.VERSION_NAME} · com.agentdroid.app",
                 fontSize = 11.5.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold,

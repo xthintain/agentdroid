@@ -4,7 +4,7 @@
 
 > **English:** AgentDroid is a native Android autonomous agent (Kotlin, Jetpack Compose, Material 3). It runs an on-device ReAct loop with an embedded Termux/proot shell, in-process file tools, isolated multi-session storage, per-session SSH, an embedded Dropbear SSHD, and Android SDK / Accessibility / Shizuku bridges. `targetSdk 28` is deliberate — it preserves execution of binaries from app-private storage. The release APK is signed with the Android debug keystore and is intended for sideloading only.
 
-当前版本：`versionName 4.7.1`（`versionCode 35`），包名 `com.agentdroid.app`。
+当前版本：`versionName 4.7.2`（`versionCode 36`），包名 `com.agentdroid.app`。
 
 ## 核心能力
 
@@ -73,7 +73,7 @@ gradle :app:testDebugUnitTest
 
 ## 安装
 
-1. 从 Releases 下载 `AgentDroid-v4.7.1.apk`。
+1. 从 Releases 下载 `AgentDroid-v4.7.2.apk`。
 2. 在系统设置中允许来源安装未知应用。
 3. 直接安装并打开；内嵌 Shell 不依赖外部 Termux。
 4. 可选：安装并启动 Shizuku 以启用高权限命令；在系统「无障碍」中开启「AgentDroid UI Automation」以启用跨应用界面自动化。
@@ -85,7 +85,7 @@ gradle :app:testDebugUnitTest
 本项目是一个能力很强的双用途工具，请只安装你信任的构建：
 
 - 可执行任意 Shell / proot 命令，并可启动 SSH 服务端。
-- **内嵌 SSHD 的默认用户名/密码为 `agent` / `agentdroid`，且会在局域网监听。首次使用前务必在设置中修改密码，或在不需要时关闭 SSHD。**
+- **内嵌 SSHD 首次启动会生成随机登录密码，并以 Android Keystore 加密保存在本机；可在设置中查看或重新生成。它仍会在局域网监听——不需要时请关闭 SSHD，并确认密码未被泄露。旧版本遗留的固定密码会在升级后自动轮换。**
 - 可选启用 Shizuku 高权限（ADB uid 2000 / Root uid 0）命令与无障碍跨应用自动化。
 - Manifest 申请 `QUERY_ALL_PACKAGES`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，并允许明文流量（`usesCleartextTraffic="true"`）。
 - `targetSdk 28` 是为从应用私有目录执行二进制而刻意保留的；这会带来兼容性告警，并且**当前构建无法直接上架 Google Play**。

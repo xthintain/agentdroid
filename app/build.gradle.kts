@@ -15,8 +15,8 @@ android {
         applicationId = "com.agentdroid.app"
         minSdk = 26
         targetSdk = 28
-        versionCode = 35
-        versionName = "4.7.1"
+        versionCode = 36
+        versionName = "4.7.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

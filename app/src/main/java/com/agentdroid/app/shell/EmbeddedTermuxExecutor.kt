@@ -120,7 +120,7 @@ object ShellFastPathRouter {
 }
 
 /**
- * High-Performance Hybrid Embedded Termux/POSIX Shell Executor (v4.7.0).
+ * High-Performance Hybrid Embedded Termux/POSIX Shell Executor (v4.7.2).
  *
  * Dual-pool architecture:
  * - Native Fast-Lane Pool: zero-ptrace warm /system/bin/sh workers (~1-3ms per command, 18x+ faster).

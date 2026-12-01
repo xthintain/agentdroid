@@ -33,6 +33,7 @@ import com.agentdroid.app.shell.TermuxShellTools
 import com.agentdroid.app.ssh.EmbeddedSshdManager
 import com.agentdroid.app.ssh.PersistentSshManager
 import com.agentdroid.app.ssh.SshConfig
+import com.agentdroid.app.ssh.SshdCredentials
 import com.agentdroid.app.ssh.SshdServerConfig
 import com.agentdroid.app.ui.AppThemeId
 import com.agentdroid.app.ui.ChatLayoutTheme
@@ -161,7 +162,7 @@ class AgentDroidApp : Application() {
         DiagnosticLogger.init(
             baseDir = filesDir,
             envInfo = mapOf(
-                "app_version" to "4.7.1",
+                "app_version" to BuildConfig.VERSION_NAME,
                 "android_sdk" to Build.VERSION.SDK_INT.toString(),
                 "target_sdk" to applicationInfo.targetSdkVersion.toString(),
                 "device" to "${Build.MANUFACTURER} ${Build.MODEL}",
@@ -325,7 +326,10 @@ class AgentDroidApp : Application() {
     }
 
     fun toggleSshd(enabled: Boolean) {
-        val next = _sshdConfig.value.copy(enabled = enabled)
+        var next = _sshdConfig.value.copy(enabled = enabled)
+        if (enabled && next.password.isBlank()) {
+            next = next.copy(password = SshdCredentials.generatePassword())
+        }
         _sshdConfig.value = next
         configStore.saveSshd(next)
         if (enabled) {
@@ -336,10 +340,15 @@ class AgentDroidApp : Application() {
     }
 
     fun saveSshdConfig(updated: SshdServerConfig) {
-        _sshdConfig.value = updated
-        configStore.saveSshd(updated)
-        if (updated.enabled) {
-            sshdManager.start(updated)
+        val next = if (updated.password.isBlank()) {
+            updated.copy(password = SshdCredentials.generatePassword())
+        } else {
+            updated
+        }
+        _sshdConfig.value = next
+        configStore.saveSshd(next)
+        if (next.enabled) {
+            sshdManager.start(next)
         } else {
             sshdManager.stop()
         }

@@ -31,6 +31,7 @@ import com.agentdroid.app.session.SessionManager
 import com.agentdroid.app.session.TargetMode
 import com.agentdroid.app.ssh.EmbeddedSshdManager
 import com.agentdroid.app.ssh.SshConfig
+import com.agentdroid.app.ssh.SshdCredentials
 import com.agentdroid.app.ssh.SshdServerConfig
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -60,6 +61,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -489,6 +491,45 @@ class AgentInterfaceTest {
         assertEquals(CheckStatus.WARN, probe.status)
         val sshPluginConfigured = SshRemotePlugin(sshManager = sshMgr, sshConfigProvider = { SshConfig(host = "192.168.1.50", username = "dev", password = "test-password") })
         assertEquals(5, sshPluginConfigured.tools().size)
+    }
+
+    @Test
+    fun testSshdCredentialsAreRandomAndLegacyDefaultIsRejected() {
+        // New configs must not carry a usable default password.
+        assertTrue(SshdServerConfig().password.isEmpty())
+
+        val a = SshdCredentials.generatePassword()
+        val b = SshdCredentials.generatePassword()
+        assertEquals(20, a.length)
+        assertTrue("two generated passwords must differ", a != b)
+        assertTrue("legacy literal must never be generated", !SshdCredentials.isLegacyDefault(a))
+        assertTrue("password must stay in the unambiguous alphanumeric alphabet", a.all { it.isLetterOrDigit() })
+        assertTrue(SshdCredentials.isLegacyDefault("agentdroid"))
+
+        assertThrows(IllegalArgumentException::class.java) { SshdCredentials.generatePassword(8) }
+    }
+
+    @Test
+    fun testSshdManagerRefusesToStartWithoutPassword() = runTest {
+        val root = Files.createTempDirectory("agentdroid_sshd_guard_").toFile()
+        try {
+            val mgr = EmbeddedSshdManager(
+                binaryProvider = { File(root, "missing-libdropbear.so") },
+                keyDir = File(root, "keys"),
+                workspaceProvider = { File(root, "workspace").apply { mkdirs() }.absolutePath },
+                agentSpaceRootProvider = { root.absolutePath },
+                scope = backgroundScope
+            )
+            // authorized_keys alone must not bypass the password requirement: an empty
+            // password would otherwise be handed to Dropbear as the accepted secret.
+            mgr.start(SshdServerConfig(password = "", authorizedKeys = "ssh-ed25519 AAAATEST test@example"))
+            val st = mgr.status.value
+            assertFalse("SSHD must not report running without a login password", st.running)
+            assertTrue("error must mention the missing password", st.lastError?.contains("密码") == true)
+            mgr.stop()
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
