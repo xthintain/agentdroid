@@ -187,17 +187,20 @@ class AgentEngine(
         contextManager.append(userMsg)
         onMessageAppended?.invoke(userMsg)
         DiagnosticLogger.info("AGENT", "User message received", mapOf("len" to userText.length.toString()))
-        emitState(isRunning = true, activeToolName = null, lastError = null)
+        emitState(isRunning = true, activeToolName = null, lastError = null, expectedGen = myGen)
 
         try {
             if (pluginRegistry.isEnabled("context.compaction") && contextManager.compactIfNeeded(llmClient, cfg)) {
+                if (runGeneration.get() != myGen) return
                 onMessagesReplaced?.invoke(contextManager.snapshot(), contextManager.stats(cfg).compactionCount)
                 DiagnosticLogger.info("CTX", "Auto-compaction triggered", mapOf("session" to sessionId))
             }
-            emitState(isRunning = true, activeToolName = null, lastError = null)
+            if (runGeneration.get() != myGen) return
+            emitState(isRunning = true, activeToolName = null, lastError = null, expectedGen = myGen)
 
             var step = 0
             while (maxIterations <= 0 || step < maxIterations) {
+                if (runGeneration.get() != myGen) return
                 step++
                 val t0 = System.currentTimeMillis()
                 val activeTools = pluginRegistry.activeTools().let { list ->
@@ -275,6 +278,7 @@ class AgentEngine(
                 }
 
                 if (pluginRegistry.isEnabled("context.compaction") && contextManager.compactIfNeeded(llmClient, cfg)) {
+                    if (runGeneration.get() != myGen) return
                     onMessagesReplaced?.invoke(contextManager.snapshot(), contextManager.stats(cfg).compactionCount)
                 }
                 emitState(isRunning = true, activeToolName = null, lastError = null, expectedGen = myGen)

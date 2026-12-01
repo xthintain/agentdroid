@@ -192,7 +192,19 @@ class SqliteSessionStore(
             }
             put("ssh_config_enc", encSsh)
         }
-        db.insertWithOnConflict("sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        // NEVER use CONFLICT_REPLACE here: with PRAGMA foreign_keys = ON and ON DELETE CASCADE
+        // on messages/terminal_entries, INSERT OR REPLACE deletes the parent row first and
+        // silently wipes all persisted messages and terminal history for that session!
+        db.beginTransactionNonExclusive()
+        try {
+            val updated = db.update("sessions", cv, "id = ?", arrayOf(meta.id))
+            if (updated == 0) {
+                db.insertOrThrow("sessions", null, cv)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     @Synchronized

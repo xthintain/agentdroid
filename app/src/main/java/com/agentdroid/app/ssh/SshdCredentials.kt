@@ -14,7 +14,7 @@ object SshdCredentials {
     /** Fixed password used by builds up to v4.7.1; migration marker only. */
     const val LEGACY_DEFAULT_PASSWORD = "agentdroid"
 
-    /** 64 unambiguous alphanumerics (no 0/O/1/l/I), ~6 bits of entropy per character. */
+    /** 57 unambiguous alphanumerics (no 0/O/1/l/I), ~5.83 bits of entropy per character (~117 bits for 20 chars). */
     private const val ALPHABET =
         "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 

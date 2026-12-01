@@ -1610,4 +1610,98 @@ class AgentInterfaceTest {
         kotlinx.coroutines.delay(50)
         assertFalse("Stale run must never flip isRunning back to true", engine.state.value.isRunning)
     }
+
+    @Test
+    fun testSqliteUpsertNeverUsesConflictReplaceCascadeWipe() {
+        val sqlFile = java.io.File("src/main/java/com/agentdroid/app/session/SqliteSessionStore.kt")
+        val content = if (sqlFile.exists()) sqlFile.readText() else {
+            java.io.File("app/src/main/java/com/agentdroid/app/session/SqliteSessionStore.kt").readText()
+        }
+        assertFalse(
+            "SqliteSessionStore must NEVER use CONFLICT_REPLACE on sessions (triggers ON DELETE CASCADE wipe!)",
+            content.contains("SQLiteDatabase.CONFLICT_REPLACE")
+        )
+        assertTrue("SqliteSessionStore must update existing session rows in-place", content.contains("db.update(\"sessions\""))
+    }
+
+    @Test
+    fun testSshdCredentialsGenerationAndFailClosedStart() = runTest {
+        val pw1 = com.agentdroid.app.ssh.SshdCredentials.generatePassword()
+        val pw2 = com.agentdroid.app.ssh.SshdCredentials.generatePassword()
+        assertEquals(20, pw1.length)
+        assertTrue("Two generated passwords should differ", pw1 != pw2)
+        assertFalse(com.agentdroid.app.ssh.SshdCredentials.isLegacyDefault(pw1))
+        assertTrue(com.agentdroid.app.ssh.SshdCredentials.isLegacyDefault("agentdroid"))
+        for (ambiguous in listOf('0', 'O', '1', 'l', 'I')) {
+            assertFalse("Password must not contain ambiguous char $ambiguous", pw1.contains(ambiguous))
+        }
+        val tmpRoot = Files.createTempDirectory("agentdroid_sshd_failclosed_").toFile()
+        try {
+            val sshd = EmbeddedSshdManager(
+                binaryProvider = { File(tmpRoot, "missing_dropbear") },
+                keyDir = File(tmpRoot, "keys"),
+                workspaceProvider = { tmpRoot.absolutePath },
+                agentSpaceRootProvider = { tmpRoot.absolutePath },
+                scope = backgroundScope
+            )
+            sshd.start(SshdServerConfig(enabled = true, port = 18223, username = "agent", password = ""))
+            assertFalse("SSHD must refuse to start when password is blank", sshd.status.value.running)
+            assertTrue("Expected non-blank error message", !sshd.status.value.lastError.isNullOrBlank())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testForceCancelDuringAutoCompactionFencesStaleUiLock() = kotlinx.coroutines.runBlocking {
+        val startedCompaction = java.util.concurrent.CountDownLatch(1)
+        val allowCompactionFinish = java.util.concurrent.CountDownLatch(1)
+        var chatStreamCalled = false
+        val fakeLlm = object : com.agentdroid.app.llm.LlmClient {
+            override suspend fun chat(
+                messages: List<AgentMessage>,
+                tools: List<com.agentdroid.app.model.ToolDefinition>,
+                config: LlmConfig
+            ): com.agentdroid.app.model.LlmResponse {
+                startedCompaction.countDown()
+                allowCompactionFinish.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                return com.agentdroid.app.model.LlmResponse("compacted summary")
+            }
+
+            override suspend fun chatStream(
+                messages: List<AgentMessage>,
+                tools: List<com.agentdroid.app.model.ToolDefinition>,
+                config: LlmConfig,
+                onDelta: (String) -> Unit
+            ): com.agentdroid.app.model.LlmResponse {
+                chatStreamCalled = true
+                return com.agentdroid.app.model.LlmResponse("should never run")
+            }
+        }
+        val executor = ProcessShellExecutor("/tmp", "/tmp")
+        val tools = TermuxShellTools(executor, { "/tmp" }, { "/tmp" })
+        val hugeHistory = (1..8).map { i ->
+            AgentMessage(role = if (i % 2 == 1) Role.USER else Role.ASSISTANT, content = "x".repeat(2500))
+        }
+        val engine = AgentEngine(
+            llmClient = fakeLlm,
+            shellTools = tools,
+            shellExecutor = executor,
+            contextManager = ContextManager(),
+            configProvider = { LlmConfig(apiKey = "test-key", model = "test-model", maxContextTokens = 2048, compactionThresholdRatio = 0.5f) },
+            initialMessages = hugeHistory
+        )
+
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            engine.sendUserMessage("触发压缩后立即取消")
+        }
+        assertTrue("Expected auto-compaction to start", startedCompaction.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        engine.forceCancelImmediate("已停止当前对话")
+        assertFalse(engine.state.value.isRunning)
+
+        allowCompactionFinish.countDown()
+        job.join()
+        assertFalse("Stale compaction must never re-lock isRunning=true", engine.state.value.isRunning)
+        assertFalse("chatStream must not execute after force-cancel during compaction", chatStreamCalled)
+    }
 }
