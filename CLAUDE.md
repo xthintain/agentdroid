@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-AgentDroid (v4.7.2, `com.agentdroid.app`) is a native Android autonomous coding/ops agent: Kotlin + Jetpack Compose/Material 3, a plugin-driven ReAct loop, an embedded Termux/proot shell, in-process file indexing, per-session SSH (client and embedded server), and Android system APIs (SDK, Accessibility, Shizuku).
+AgentDroid (v4.7.3, `com.agentdroid.app`) is a native Android autonomous coding/ops agent: Kotlin + Jetpack Compose/Material 3, a plugin-driven ReAct loop, an embedded Termux/proot shell, in-process file indexing, per-session SSH (client and embedded server), and Android system APIs (SDK, Accessibility, Shizuku).
 
 `README.md` is a high-level overview kept roughly in sync with the code; when README and source disagree, trust the source.
 
@@ -12,23 +12,23 @@ Language note: UI strings, plugin descriptions, and much of the prompt/skill tex
 
 ## Build & Test
 
-There is **no Gradle wrapper** checked into this repo and no `local.properties`. Use a locally installed Gradle 8.9+ (AGP 8.7.3 requirement) and point it at a configured Android SDK. The build expects:
+The repo ships the **Gradle 9.6.0 wrapper** (AGP 8.7.3 requirement) — use `./gradlew`. No `local.properties` is committed; point the build at a configured Android SDK via `ANDROID_HOME`/`ANDROID_SDK_ROOT` or a local `local.properties`. The build expects:
 
 - SDK platform `android-35`, build-tools `35.0.0`
 - NDK `29.0.14206865` and CMake `3.22.1` (for `libtermux.so`)
 - JDK 17 (`compileOptions`/`kotlinOptions` are Java 17)
 
 ```powershell
-gradle :app:assembleDebug
-gradle :app:testDebugUnitTest
-gradle :app:lintDebug
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest
+./gradlew :app:lintDebug
 ```
 
 Run one test class or method:
 
 ```powershell
-gradle :app:testDebugUnitTest --tests "com.agentdroid.app.AgentInterfaceTest"
-gradle :app:testDebugUnitTest --tests "com.agentdroid.app.AgentInterfaceTest.testContextCompactionAndToolPairPreservation"
+./gradlew :app:testDebugUnitTest --tests "com.agentdroid.app.AgentInterfaceTest"
+./gradlew :app:testDebugUnitTest --tests "com.agentdroid.app.AgentInterfaceTest.testContextCompactionAndToolPairPreservation"
 ```
 
 Debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Release enables R8/resource shrinking and is signed with the **debug** signing config (`app/build.gradle.kts`) — change that before any real distribution.

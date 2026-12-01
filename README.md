@@ -4,7 +4,7 @@
 
 > **English:** AgentDroid is a native Android autonomous agent (Kotlin, Jetpack Compose, Material 3). It runs an on-device ReAct loop with an embedded Termux/proot shell, in-process file tools, isolated multi-session storage, per-session SSH, an embedded Dropbear SSHD, and Android SDK / Accessibility / Shizuku bridges. `targetSdk 28` is deliberate — it preserves execution of binaries from app-private storage. The release APK is signed with the Android debug keystore and is intended for sideloading only.
 
-当前版本：`versionName 4.7.2`（`versionCode 36`），包名 `com.agentdroid.app`。
+当前版本：`versionName 4.7.3`（`versionCode 37`），包名 `com.agentdroid.app`。
 
 ## 核心能力
 
@@ -42,7 +42,7 @@
 
 ## 构建
 
-仓库当前**未包含 Gradle Wrapper**，请使用本机安装的 Gradle 8.9+（AGP 8.7.3）：
+仓库已包含 **Gradle Wrapper 9.6.0**（AGP 8.7.3），直接用 `./gradlew` 构建即可：
 
 - JDK 17
 - Android SDK Platform `android-35`
@@ -59,9 +59,9 @@ sdk.dir=/path/to/Android/Sdk
 构建与测试：
 
 ```bash
-gradle :app:assembleDebug
-gradle :app:assembleRelease
-gradle :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
+./gradlew :app:testDebugUnitTest
 ```
 
 产物：
@@ -73,7 +73,7 @@ gradle :app:testDebugUnitTest
 
 ## 安装
 
-1. 从 Releases 下载 `AgentDroid-v4.7.2.apk`。
+1. 从 Releases 下载 `AgentDroid-v4.7.3.apk`。
 2. 在系统设置中允许来源安装未知应用。
 3. 直接安装并打开；内嵌 Shell 不依赖外部 Termux。
 4. 可选：安装并启动 Shizuku 以启用高权限命令；在系统「无障碍」中开启「AgentDroid UI Automation」以启用跨应用界面自动化。
