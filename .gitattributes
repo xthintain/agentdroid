@@ -1,0 +1,5 @@
+# Keep the Gradle wrapper runnable regardless of core.autocrlf.
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.jar binary
