@@ -20,6 +20,7 @@ The repo ships the **Gradle 9.6.0 wrapper** (AGP 8.7.3 requirement) — use `./g
 
 ```powershell
 ./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:lintDebug
 ```
@@ -31,14 +32,14 @@ Run one test class or method:
 ./gradlew :app:testDebugUnitTest --tests "com.agentdroid.app.AgentInterfaceTest.testContextCompactionAndToolPairPreservation"
 ```
 
-Debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Release enables R8/resource shrinking and is signed with the **debug** signing config (`app/build.gradle.kts`) — change that before any real distribution.
+Debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Release enables R8/resource shrinking and is signed with the **debug** signing config (`app/build.gradle.kts`) — change that before any real distribution. `.gitattributes` pins `gradlew` and `*.sh` to LF (`*.bat` to CRLF) so `./gradlew` stays runnable in Git Bash on Windows regardless of `core.autocrlf`.
 
 ### Test environment
 
 All tests live in one JVM file, `app/src/test/java/com/agentdroid/app/AgentInterfaceTest.kt`, and need no device. They are not pure unit tests: `ProcessShellExecutor` shells out to real `bash --noprofile --norc -c`, so a POSIX shell must be on `PATH` (Linux/macOS, or Git Bash on Windows). Tests use OkHttp `MockWebServer` for the LLM. A few are environment-gated and silently skip or fail elsewhere:
 
 - `testComplete7StageSelfCheckWorkflowWithRealAgentSpace` bootstraps `../termux-agent-space/bootstrap.sh` when present and asserts exactly **8** stages.
-- `testEmbeddedDropbearSshdLiveConnectionAndExec` returns early unless a host-built Dropbear exists at a hard-coded `/working_dir/...` path.
+- `testEmbeddedDropbearSshdLiveConnectionAndExec` returns early unless `AGENTDROID_DROPBEAR_HOST_DIR` points to a directory with host-built `dropbear-host-test` / `sftp-server-host-test`.
 - `EmbeddedTermuxExecutor` resolves a shell from `/system/bin/sh`, `/bin/bash`, ...; the embedded-executor latency test is designed for POSIX hosts.
 
 Count-based assertions are easy to break: 8 self-check stages (built-ins only), 6 themes, the exact 10 `android_*`/`shizuku_*` tool names, and `>= 10` active tools with a required `description` parameter.
@@ -63,7 +64,7 @@ System prompt assembly is `base prompt → each enabled ContextHookPlugin in reg
 
 ### Agent loop and context
 
-`AgentEngine.sendUserMessage` is the ReAct loop: compact if needed → `llmClient.chatStream` → append assistant message (with tool calls) → dispatch each tool → append the tool result → repeat until no tool calls (iteration cap is unlimited by default). The engine never owns messages; `ContextManager` does, with the system prompt pinned at index 0 and excluded from `AgentUiState.messages`.
+`AgentEngine.sendUserMessage` is the ReAct loop: compact if needed → `llmClient.chatStream` → append assistant message (with tool calls) → dispatch each tool → append the tool result → repeat until no tool calls (iteration cap is unlimited by default). The engine never owns messages; `ContextManager` does, with the system prompt pinned at index 0 and excluded from `AgentUiState.messages`. A monotonic `runGeneration: AtomicLong` fences every post-await checkpoint and `emitState` call so `forceCancelImmediate()` unlocks `isRunning` immediately without a stale in-flight stream, tool call, or auto-compaction re-locking the UI. `shell_exec`, `ssh_exec`, and `shizuku_exec` also accept an optional hidden `estimated_duration_sec` parameter used by `ExecutionHealthEvaluator` (`model/AgentModels.kt`) to detect hangs without displaying the raw estimate.
 
 `ContextManager` estimates tokens (~1.5 chars/token CJK, ~4 ASCII), triggers compaction at `compactionThresholdRatio` of `maxContextTokens`, and compresses older turns into one `[Compacted Context Summary]` user message. It finds a split index that never separates an `assistant(tool_calls)` message from its following `tool` results, and falls back to a deterministic local summary when the LLM is unavailable.
 
@@ -95,9 +96,10 @@ The Anthropic adapter converts internal messages on the fly: system messages are
 
 `ShellExecutor` is the abstraction; the production path is `EmbeddedTermuxExecutor`:
 
-- A pool of ≤3 **warm** persistent shells (`/system/bin/sh`, or proot bash once the Termux bootstrap is ready) that receive commands over stdin. Each command runs inside `( eval '<cmd>' )` with unique stdout/stderr sentinels so `cd`, `export`, and `exit` cannot leak into or kill the warm parent.
-- Environment: `AGENT_SPACE`, `HOME`, `TMPDIR`, `PREFIX`, `PATH`, plus the loopback bridge vars; sources `$AGENT_SPACE/config/env.sh` when present. A shared scheduled-executor watchdog kills timed-out commands (exit 124) and returns a fresh worker.
-- If the proot worker dies at startup, it falls back to `/system/bin/sh`.
+- Dual-pool hybrid router (`ShellFastPathRouter`, ≤3 **warm** persistent workers per pool): `NATIVE_FAST` (`/system/bin/sh`, zero-ptrace) for pure POSIX/Toybox commands and `PROOT_TERMUX` (Seccomp-BPF proot Termux bash) for Termux packages, `$PREFIX` paths, heredocs, or `[[`. Commands receive unique stdout/stderr sentinels over stdin.
+- Safe single-line commands without shell-state mutators (`export`, `exit`, `set`, variable assignments, etc. — checked by `canRunZeroFork`) run in `{ eval ...; }` to skip an extra `fork()`/`PTRACE_EVENT_CLONE`; mutating commands fall back to subshell `( eval ... )` so state cannot leak into the warm parent.
+- Single-command invocations (never compound commands) returning exit 127 on `NATIVE_FAST` auto-promote to `PROOT_TERMUX` and cache the binary in `learnedProotCommands`. If a proot worker dies at startup, it falls back to `/system/bin/sh`.
+- Environment: `AGENT_SPACE`, `HOME`, `TMPDIR`, `PREFIX`, `PATH`, plus the loopback bridge vars; sources `$AGENT_SPACE/config/env.sh` when present. A shared scheduled-executor watchdog kills timed-out commands (exit 124), and `Job.invokeOnCompletion` tears down only the cancelled run's active worker.
 
 `ProcessShellExecutor` (`bash`-based) is used for tests; `TermuxShellExecutor` + `TermuxResultService` are the legacy external-Termux `RUN_COMMAND`/PendingIntent bridge — still declared in the manifest but **not wired** into `AgentDroidApp`.
 
@@ -123,15 +125,16 @@ Three parallel "paths" for out-of-process capability, each with plugins and self
 2. `AgentAccessibilityService` — cross-app UI tree dump and actions (click/swipe/type/global nav).
 3. `ShizukuBridgeManager` — ADB-shell (uid 2000) or root privileged commands (`pm`, `am`, `settings`, `dumpsys`, `input`, `logcat`).
 
-Remote access in the other direction: `PersistentSshManager` keeps one multiplexed JSch session per session, auto-detects Linux vs Windows, executes via Linux `sh -s` stdin or Windows PowerShell `-EncodedCommand` (UTF-16LE Base64), and does in-memory SFTP read/write/patch/list with TOFU host-key checks. `EmbeddedSshdManager` runs the bundled Dropbear (`jniLibs/*/libdropbear.so`, plus `libsftpserver.so` and proot binaries) as an auto-restarting daemon whose login shell is `agentdroid-login-shell`, entering proot/Termux bash when the bootstrap exists. `AgentForegroundService` holds a partial wake lock + high-perf Wi-Fi lock and mirrors agent/terminal/sshd progress in a notification.
+Remote access in the other direction: `PersistentSshManager` keeps one multiplexed JSch session per session, auto-detects Linux vs Windows, executes via Linux `sh -s` stdin or Windows PowerShell `-EncodedCommand` (UTF-16LE Base64), and does in-memory SFTP read/write/patch/list with TOFU host-key checks. `EmbeddedSshdManager` runs the bundled Dropbear (`jniLibs/*/libdropbear.so`, plus `libsftpserver.so` and proot binaries) as an auto-restarting daemon whose login shell is `agentdroid-login-shell`, entering proot/Termux bash when the bootstrap exists. There is no fixed SSHD default password: `ConfigStore` lazily generates a 20-char `SecureRandom` secret (`SshdCredentials`) encrypted via `CredentialCipher`, rotates legacy `"agentdroid"` defaults on upgrade, and `EmbeddedSshdManager.start()` fails closed when `password` is blank (even with `authorized_keys` configured). `AgentForegroundService` holds a partial wake lock + high-perf Wi-Fi lock and mirrors agent/terminal/sshd progress in a notification.
 
 ### UI
 
-`ui/AgentScreen.kt` is a single ~4k-line Compose file (chat stream, tool cards, sessions drawer, terminal tab, plugin/skill/settings/diagnostics dialogs). `ui/ObsidianTheme.kt` defines 6 palettes (`AppThemeId`) exposed through `ObsidianColors`/`LocalAppPalette`. Markdown rendering is custom (`MarkdownContent.kt`). The prompt instructs the model to append `<!--SUGGESTIONS:["..."]-->`; `FollowUpSuggestionEngine` strips/parses it and generates contextual fallbacks.
+`ui/AgentScreen.kt` (~4k lines) holds the main Compose UI (chat stream, tool cards, sessions drawer, terminal tab, plugin/skill/diagnostics dialogs), while `ui/SettingsSheet.kt` (~1k lines) implements `ProSettingsDialog` and `ui/ChatTimelineTheme.kt` (~650 lines) provides the switchable compact timeline chat layout (`ChatLayoutTheme.TIMELINE_COMPACT` via `ChatTimelineCompiler`, alongside default `VERBOSE`). `ui/ObsidianTheme.kt` defines 6 palettes (`AppThemeId`) exposed through `ObsidianColors`/`LocalAppPalette`. Markdown rendering is custom (`MarkdownContent.kt`). The prompt instructs the model to append `<!--SUGGESTIONS:["..."]-->`; `FollowUpSuggestionEngine` strips/parses it and generates contextual fallbacks.
 
 ## Invariants and Gotchas
 
-- **`targetSdk = 28` is deliberate** (alongside `minSdk = 26`). It preserves execution of binaries from app-private storage and avoids newer exec/W^X restrictions; the embedded shell, proot, and Dropbear all depend on it. Do not bump it without redesigning binary execution.
+- **`targetSdk = 28` and `packaging.jniLibs.useLegacyPackaging = true` are deliberate** (alongside `minSdk = 26`). Together they keep `.so` executables extracted in `nativeLibraryDir` and preserve execution of binaries from app-private storage without newer exec/W^X restrictions; the embedded shell, proot, and Dropbear all depend on them. Do not change either without redesigning binary execution.
+- **Never use `CONFLICT_REPLACE` / `INSERT OR REPLACE` on `sessions` in `SqliteSessionStore`**: `PRAGMA foreign_keys = ON` with `ON DELETE CASCADE` on `messages` and `terminal_entries` causes `INSERT OR REPLACE` to delete the parent row first and silently wipe persisted session history. Keep `upsertSession` as `update()`-then-`insertOrThrow()` (guarded by `testSqliteUpsertNeverUsesConflictReplaceCascadeWipe`).
 - Prefer adding a plugin over hard-coding a new tool in `AgentEngine`/`TermuxShellTools`. A plugin automatically joins tool discovery, prompt hooks, enable/disable UI, and (if it implements `selfCheckProbe`) the self-check report.
 - Adding a probe to one of the nine `BuiltInPlugins` changes the 8-stage count asserted by `testComplete7StageSelfCheckWorkflowWithRealAgentSpace` (whose name is stale); adding probes only in `AgentDroidApp` does not.
 - Canonical tool names: `shell_exec`, `file_find`, `code_grep`, `symbol_search`, `file_read`, `file_write`, `file_patch`, `ssh_*`, `android_*`, `shizuku_*`, `web_fetch`, `lookup_skill`, `create_skill`, `create_plugin`. Some built-in skill prose still says `list_dir`/`search_files` (legacy names that no longer exist) — fix those strings rather than adding aliases.
