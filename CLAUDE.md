@@ -12,11 +12,12 @@ Language note: UI strings, plugin descriptions, and much of the prompt/skill tex
 
 ## Build & Test
 
-The repo ships the **Gradle 9.6.0 wrapper** (AGP 8.7.3 requirement) — use `./gradlew`. No `local.properties` is committed; point the build at a configured Android SDK via `ANDROID_HOME`/`ANDROID_SDK_ROOT` or a local `local.properties`. The build expects:
+Single module `:app`, built with AGP 8.7.3 and Kotlin 2.0.21 (Compose compiler + kotlinx.serialization plugins). The repo ships the **Gradle 9.6.0 wrapper** — use `./gradlew` (or `gradlew.bat` in cmd). No `local.properties` is committed; point the build at a configured Android SDK via `ANDROID_HOME`/`ANDROID_SDK_ROOT` or a local `local.properties`. The build expects:
 
 - SDK platform `android-35`, build-tools `35.0.0`
 - NDK `29.0.14206865` and CMake `3.22.1` (for `libtermux.so`)
 - JDK 17 (`compileOptions`/`kotlinOptions` are Java 17)
+- ABIs `arm64-v8a`, `armeabi-v7a`, `x86_64`
 
 ```powershell
 ./gradlew :app:assembleDebug
@@ -34,15 +35,17 @@ Run one test class or method:
 
 Debug APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Release enables R8/resource shrinking and is signed with the **debug** signing config (`app/build.gradle.kts`) — change that before any real distribution. `.gitattributes` pins `gradlew` and `*.sh` to LF (`*.bat` to CRLF) so `./gradlew` stays runnable in Git Bash on Windows regardless of `core.autocrlf`.
 
+Note the build config: `lint { checkReleaseBuilds = false; abortOnError = false }` (lint reports but never fails the build) and `testOptions.unitTests.isReturnDefaultValues = true` (JVM tests may instantiate classes that touch `android.*` without Robolectric; stubs return defaults rather than throwing).
+
 ### Test environment
 
 All tests live in one JVM file, `app/src/test/java/com/agentdroid/app/AgentInterfaceTest.kt`, and need no device. They are not pure unit tests: `ProcessShellExecutor` shells out to real `bash --noprofile --norc -c`, so a POSIX shell must be on `PATH` (Linux/macOS, or Git Bash on Windows). Tests use OkHttp `MockWebServer` for the LLM. A few are environment-gated and silently skip or fail elsewhere:
 
-- `testComplete7StageSelfCheckWorkflowWithRealAgentSpace` bootstraps `../termux-agent-space/bootstrap.sh` when present and asserts exactly **8** stages.
+- `testComplete7StageSelfCheckWorkflowWithRealAgentSpace` bootstraps `../termux-agent-space/bootstrap.sh` when present and asserts exactly **8** stages and 0 failures (WARN allowed); only when the bootstrap script exists does it also require 8/8 PASS.
 - `testEmbeddedDropbearSshdLiveConnectionAndExec` returns early unless `AGENTDROID_DROPBEAR_HOST_DIR` points to a directory with host-built `dropbear-host-test` / `sftp-server-host-test`.
 - `EmbeddedTermuxExecutor` resolves a shell from `/system/bin/sh`, `/bin/bash`, ...; the embedded-executor latency test is designed for POSIX hosts.
 
-Count-based assertions are easy to break: 8 self-check stages (built-ins only), 6 themes, the exact 10 `android_*`/`shizuku_*` tool names, and `>= 10` active tools with a required `description` parameter.
+Count-based assertions are easy to break: 8 self-check stages (built-ins only), 9 default plugins / 8 default active tools (an optional configured SSH plugin adds 5 tools), 6 themes, the exact 10 `android_*`/`shizuku_*` tool names, and `>= 10` active tools with a required `description` parameter.
 
 ## Architecture
 
@@ -50,9 +53,11 @@ Count-based assertions are easy to break: 8 self-check stages (built-ins only), 
 
 `AgentDroidApp` is a manual DI container created in `Application.onCreate` — no Hilt/Koin, no ViewModels. It wires and exposes as `StateFlow`s: `ConfigStore`, `EmbeddedTermuxExecutor`, `TermuxBootstrapManager`, `PersistentSshManager`, `SqliteSessionStore`, `PluginRegistry`, `SkillManager`, `DynamicPluginManager`, `ShizukuBridgeManager`, `AndroidDeviceBridge`, `AndroidLocalBridgeServer`, `SessionManager`, `EmbeddedSshdManager`. `MainActivity` only collects these flows and forwards callbacks into one large `AgentScreen` composable. Background work runs on `appScope` (SupervisorJob + IO) so it survives rotation/backgrounding.
 
+`onCreate` also has side effects worth knowing about: installs the crash handler (`filesDir/last_crash.txt`), initializes `DiagnosticLogger`, writes the login-shell wrapper, prewarms the shell workers, starts the loopback bridge and writes `config/bridge.env`, loads custom plugins, auto-starts SSHD when `sshdConfig.enabled && autoStart`, and starts `AgentForegroundService` when background keep-alive is enabled (default true, persisted in `agentdroid_bg_prefs`). `onAppBackgrounded`/`onAppForegrounded` drive `SessionManager.syncOnForegroundResume()` and re-sync the foreground notification.
+
 ### Everything-is-a-plugin microkernel
 
-`plugin/PluginRegistry.kt` holds an ordered map of plugins. A plugin implements `ToolProviderPlugin` (`tools()` + `dispatch(call)`), `ContextHookPlugin` (`beforeSystemPrompt`), and/or an optional `selfCheckProbe`. Enabling/disabling is hot and persisted (`PluginStateStore`, backed by SharedPreferences in the app, in-memory in tests). Dispatch is a linear scan over enabled plugins whose `tools()` contains the call name.
+`plugin/PluginRegistry.kt` holds an ordered map of plugins. A plugin implements `ToolProviderPlugin` (`tools()` + `dispatch(call)`), `ContextHookPlugin` (`beforeSystemPrompt`), and/or an optional `selfCheckProbe`; optional `onEnable()`/`onDisable()` hooks fire on toggle. Enabling/disabling is hot and persisted (`PluginStateStore`, backed by SharedPreferences in the app, in-memory in tests); plugins with `isCore = true` always start enabled and `setEnabled(id, false)` refuses them. Dispatch is a linear scan over enabled plugins in registration order whose `tools()` contains the call name (first match wins).
 
 - `BuiltInPlugins.registerDefaults` registers the 9 core plugins (`runtime.embedded_shell`, `runtime.storage_hotzone`, `workspace.native_indexer`, `runtime.pty_jni`, `system.output_guard`, `context.compaction`, `context.shell_skill`, `model.llm_compat`, `network.web_fetch`).
 - `AgentDroidApp` adds `core.skill_library`, `core.plugin_factory`, `android.device_api`, `android.ui_automation`, `android.shizuku_system`, `runtime.ssh_remote`.
@@ -142,3 +147,4 @@ Remote access in the other direction: `PersistentSshManager` keeps one multiplex
 - Don't touch the checked-in native binaries in `app/src/main/jniLibs` casually; `libproot*.so`, `libdropbear.so`, and `libsftpserver.so` are required by bootstrap/SSHD and are looked up in `applicationInfo.nativeLibraryDir`. `libtermux.so` is built from `src/main/cpp/termux.c` by CMake.
 - ProGuard keep rules exist for JNI, Shizuku, JSch reflection, and kotlinx.serialization; new serialized model classes belong under `com.agentdroid.app.model` or `diag` (or add keep rules) to survive release minification.
 - `.collab/sync.json` is an external sync tool's file-hash manifest (slug `agent-droid`, protocol 2). It is not used by Gradle; leave it alone when refactoring.
+- Manifest surface (`AndroidManifest.xml`): `allowBackup="false"`, `usesCleartextTraffic="true"` (needed for local HTTP bridge/LLM endpoints), `QUERY_ALL_PACKAGES`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `POST_NOTIFICATIONS`; `AgentAccessibilityService` is `exported="true"` but guarded by `BIND_ACCESSIBILITY_SERVICE`; `ShizukuProvider` uses authority `${applicationId}.shizuku` with `INTERACT_ACROSS_USERS_FULL`; legacy `TermuxResultService` requires `com.termux.permission.RUN_COMMAND`. Keep these intentional when editing the manifest.
